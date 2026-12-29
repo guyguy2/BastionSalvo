@@ -51,6 +51,14 @@ class TuningTest {
         assertEquals(0.6f, Tuning.SALVO_SYNC_HOLD_SECONDS, 0.0001f)
         assertEquals(22f, Tuning.SALVO_SYNC_COOLDOWN_SECONDS, 0f)
         assertEquals(18f, Tuning.EMERGENCY_PATCH_COOLDOWN_SECONDS, 0f)
+
+        assertEquals(3, Tuning.CAMPAIGN_CHAPTER_COUNT)
+        assertEquals(6, Tuning.CAMPAIGN_LEVELS_PER_CHAPTER)
+        assertEquals(18, Tuning.CAMPAIGN_TOTAL_LEVELS)
+        assertEquals(54, Tuning.CAMPAIGN_MAX_STARS)
+        assertEquals(0.60f, Tuning.STAR_TWO_CORE_HP_RATIO, 0.0001f)
+        assertEquals(0.85f, Tuning.STAR_THREE_CORE_HP_RATIO, 0.0001f)
+        assertEquals(85f, Tuning.WIND_MORTAR_ACCEL_SCALE, 0.0001f)
     }
 
     @Test

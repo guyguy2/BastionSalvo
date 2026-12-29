@@ -4,6 +4,7 @@ import com.happypuppy.bastionsalvo.PreferencesStore
 import com.happypuppy.bastionsalvo.sim.BastionSaveCodec
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
 import com.happypuppy.bastionsalvo.sim.BastionSettings
+import com.happypuppy.bastionsalvo.sim.CampaignCatalog
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.Tuning
 import kotlin.math.roundToInt
@@ -78,6 +79,63 @@ class GameRepository(
             unlockedCommanderIndex = unlocked,
             commanderStars = stars,
             bestWinSeconds = bestTimes,
+            totalMatchesPlayed = matches,
+            totalWins = wins,
+        )
+        save(updated)
+        return updated
+    }
+
+    /**
+     * Records a Campaign stage outcome: computes 1-3 mastery stars from Core HP ratio and
+     * clear time vs `parTimeSeconds`, keeps best stars & fastest time per level, and unlocks
+     * the next level (and next chapter when beating a chapter boss `1-6` or `2-6`).
+     */
+    fun recordCampaignResult(
+        levelCode: String,
+        won: Boolean,
+        coreHpRatio: Float,
+        durationSeconds: Float,
+    ): BastionSaveData {
+        val level = CampaignCatalog.levelByCode(levelCode)
+        val current = load()
+        val matches = current.totalMatchesPlayed + 1
+        val wins = current.totalWins + if (won) 1 else 0
+
+        val campaignStars = current.campaignStars.toMutableMap()
+        val campaignBest = current.campaignBestSeconds.toMutableMap()
+        var unlockedIndex = current.campaignUnlockedLevelIndex
+
+        if (won) {
+            val earnedStars = CampaignCatalog.evaluateStars(
+                won = true,
+                coreHpRatio = coreHpRatio,
+                elapsedSeconds = durationSeconds,
+                parTimeSeconds = level.parTimeSeconds,
+            )
+            val prevStars = campaignStars[level.code] ?: 0
+            if (earnedStars > prevStars) {
+                campaignStars[level.code] = earnedStars
+            }
+
+            if (durationSeconds.isFinite()) {
+                val roundedSec = durationSeconds.coerceAtLeast(1f).roundToInt().coerceAtLeast(1)
+                val prevBest = campaignBest[level.code]
+                if (prevBest == null || roundedSec < prevBest) {
+                    campaignBest[level.code] = roundedSec
+                }
+            }
+
+            val nextIndex = (level.levelIndex + 1).coerceAtMost(Tuning.CAMPAIGN_TOTAL_LEVELS - 1)
+            if (nextIndex > unlockedIndex) {
+                unlockedIndex = nextIndex
+            }
+        }
+
+        val updated = current.copy(
+            campaignUnlockedLevelIndex = unlockedIndex,
+            campaignStars = campaignStars,
+            campaignBestSeconds = campaignBest,
             totalMatchesPlayed = matches,
             totalWins = wins,
         )

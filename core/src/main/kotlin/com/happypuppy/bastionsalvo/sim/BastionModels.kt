@@ -48,6 +48,72 @@ enum class GamePhase {
     DEFEAT,
 }
 
+enum class MatchMode {
+    SKIRMISH,
+    CAMPAIGN,
+}
+
+enum class ChapterTheme(
+    val chapterNumber: Int,
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val skyTopHex: Int,
+    val skyBottomHex: Int,
+    val accentHex: Int,
+) {
+    SUNLIT_MEADOW(
+        chapterNumber = 1,
+        id = "ch1",
+        displayName = "Sunlit Meadow",
+        subtitle = "Master each fort module across sunlit valley duels.",
+        skyTopHex = Tuning.SKY_TOP_HEX,
+        skyBottomHex = Tuning.SKY_BOTTOM_HEX,
+        accentHex = 0x4E8E5A,
+    ),
+    WINDY_RIDGE(
+        chapterNumber = 2,
+        id = "ch2",
+        displayName = "Windy Ridge",
+        subtitle = "Ridge winds bend high-arc Mortars while Cannons cut flat.",
+        skyTopHex = 0xCFE2F3,
+        skyBottomHex = 0x9FC2DC,
+        accentHex = 0x3B82A6,
+    ),
+    BRASS_FOUNDRY(
+        chapterNumber = 3,
+        id = "ch3",
+        displayName = "Brass Foundry",
+        subtitle = "Fortified rival citadels and early Overdrive firestorms.",
+        skyTopHex = 0xEFE1C8,
+        skyBottomHex = 0xD9B589,
+        accentHex = 0xC86B2B,
+    ),
+}
+
+/**
+ * Handcrafted pre-built fort bay used by Campaign stage definitions.
+ */
+data class PresetSlot(
+    val slotIndex: Int,
+    val moduleType: ModuleType,
+    val tier: Int = 1,
+    val initialReloadSeconds: Float? = null,
+    val targetIndex: Int = TargetIndices.CORE_REACTOR,
+) {
+    init {
+        require(slotIndex in TargetIndices.FIRST_SLOT..TargetIndices.LAST_SLOT) {
+            "PresetSlot slotIndex ($slotIndex) must be in 0..${TargetIndices.LAST_SLOT}"
+        }
+        require(tier in 1..2) {
+            "PresetSlot tier ($tier) must be 1 or 2"
+        }
+        require(TargetIndices.isValid(targetIndex)) {
+            "PresetSlot targetIndex ($targetIndex) is invalid"
+        }
+    }
+}
+
 enum class SimSpeed(val multiplier: Float, val shortLabel: String) {
     PAUSED(0f, "||"),
     NORMAL_1X(1f, "1x"),
@@ -223,15 +289,15 @@ object FortLayout {
         }
     }
 
-    fun corePlacementFor(side: Side): CoreReactorState {
+    fun corePlacementFor(side: Side, coreHp: Float = Tuning.CORE_REACTOR_HP): CoreReactorState {
         val x = if (side == Side.PLAYER) Tuning.PLAYER_CORE_X else Tuning.RIVAL_CORE_X
         return CoreReactorState(
             x = x,
             y = Tuning.FORT_BASE_Y,
             width = Tuning.CORE_WIDTH,
             height = Tuning.CORE_HEIGHT,
-            hp = Tuning.CORE_REACTOR_HP,
-            maxHp = Tuning.CORE_REACTOR_HP,
+            hp = coreHp,
+            maxHp = coreHp,
         )
     }
 
@@ -491,6 +557,20 @@ sealed class VfxEvent {
 data class BastionMatchState(
     var phase: GamePhase = GamePhase.TITLE,
     var simSpeed: SimSpeed = SimSpeed.NORMAL_1X,
+    var matchMode: MatchMode = MatchMode.SKIRMISH,
+    var campaignLevelCode: String? = null,
+    var campaignLevelIndex: Int = -1,
+    var chapterTheme: ChapterTheme = ChapterTheme.SUNLIT_MEADOW,
+    var windForce: Float = 0f,
+    var overdriveStartSeconds: Float = Tuning.OVERDRIVE_START_SECONDS,
+    var parTimeSeconds: Int = (Tuning.OVERDRIVE_START_SECONDS + 30f).toInt(),
+    var isBossStage: Boolean = false,
+    var earnedStars: Int = 0,
+    var playerUnlockedModules: Set<ModuleType> = ALL_MODULES,
+    var rivalUnlockedModules: Set<ModuleType> = ALL_MODULES,
+    var salvoSyncUnlocked: Boolean = true,
+    var emergencyPatchUnlocked: Boolean = true,
+    var tier2UpgradesUnlocked: Boolean = true,
     var rivalCommander: CommanderId = CommanderId.CADET,
     var playerAiCommander: CommanderId? = null,
     var elapsedSeconds: Float = 0f,
@@ -510,6 +590,9 @@ data class BastionMatchState(
 ) {
     fun fortOf(side: Side): FortState = if (side == Side.PLAYER) playerFort else rivalFort
 
+    fun unlockedModulesFor(side: Side): Set<ModuleType> =
+        if (side == Side.PLAYER) playerUnlockedModules else rivalUnlockedModules
+
     fun emitAudio(event: SimAudioEvent, side: Side, worldX: Float) {
         audioEvents.add(event)
         audioEventSides.add(side)
@@ -527,6 +610,7 @@ data class BastionMatchState(
 
     companion object {
         const val AUDIO_EVENT_CAPACITY = 128
+        val ALL_MODULES: Set<ModuleType> = ModuleType.entries.toSet()
     }
 }
 
@@ -546,4 +630,27 @@ data class BastionSaveData(
     val totalMatchesPlayed: Int = 0,
     val totalWins: Int = 0,
     val settings: BastionSettings = BastionSettings(),
-)
+    val campaignUnlockedLevelIndex: Int = 0,
+    val campaignStars: Map<String, Int> = emptyMap(),
+    val campaignBestSeconds: Map<String, Int> = emptyMap(),
+) {
+    val totalCampaignStars: Int
+        get() = campaignStars.values.sum()
+
+    fun isCampaignLevelUnlocked(levelIndex: Int): Boolean =
+        levelIndex in 0 until Tuning.CAMPAIGN_TOTAL_LEVELS && levelIndex <= campaignUnlockedLevelIndex
+
+    fun isCampaignLevelUnlocked(levelCode: String): Boolean {
+        val level = CampaignCatalog.findByCode(levelCode) ?: return false
+        return isCampaignLevelUnlocked(level.levelIndex)
+    }
+
+    fun isChapterUnlocked(chapterNumber: Int): Boolean {
+        if (chapterNumber !in 1..Tuning.CAMPAIGN_CHAPTER_COUNT) return false
+        val firstLevelIndex = (chapterNumber - 1) * Tuning.CAMPAIGN_LEVELS_PER_CHAPTER
+        return campaignUnlockedLevelIndex >= firstLevelIndex
+    }
+
+    fun chapterStars(chapter: ChapterTheme): Int =
+        CampaignCatalog.levelsInChapter(chapter).sumOf { campaignStars[it.code] ?: 0 }
+}

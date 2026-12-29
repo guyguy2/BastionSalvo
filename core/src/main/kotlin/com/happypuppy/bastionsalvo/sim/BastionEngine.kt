@@ -46,6 +46,71 @@ class BastionEngine(
         state.simSpeed = initialSpeed
     }
 
+    fun startCampaignLevel(
+        levelCode: String,
+        seed: Long = 1337L,
+        playerAiCommander: CommanderId? = null,
+        initialSpeed: SimSpeed = SimSpeed.NORMAL_1X,
+    ) {
+        startCampaignLevel(
+            level = CampaignCatalog.levelByCode(levelCode),
+            seed = seed,
+            playerAiCommander = playerAiCommander,
+            initialSpeed = initialSpeed,
+        )
+    }
+
+    fun startCampaignLevel(
+        level: CampaignLevel,
+        seed: Long = 1337L,
+        playerAiCommander: CommanderId? = null,
+        initialSpeed: SimSpeed = SimSpeed.NORMAL_1X,
+    ) {
+        prng = SplitMix64(seed)
+        accumulator = 0f
+        nextProjectileId = 1
+        playerAiBrain.reset()
+        rivalAiBrain.reset()
+
+        val playerFort = createCampaignFort(
+            side = Side.PLAYER,
+            presets = level.playerStartingSlots,
+            coreHp = level.effectivePlayerCoreHp,
+            startingMunitions = level.playerStartingMunitions,
+            startingPower = level.playerStartingPower,
+        )
+        val rivalFort = createCampaignFort(
+            side = Side.RIVAL,
+            presets = level.rivalStartingSlots,
+            coreHp = level.effectiveRivalCoreHp,
+            startingMunitions = level.rivalStartingMunitions,
+            startingPower = level.rivalStartingPower,
+        )
+
+        state = BastionMatchState(
+            phase = GamePhase.PLAYING,
+            simSpeed = initialSpeed,
+            matchMode = MatchMode.CAMPAIGN,
+            campaignLevelCode = level.code,
+            campaignLevelIndex = level.levelIndex,
+            chapterTheme = level.chapter,
+            windForce = level.windForce,
+            overdriveStartSeconds = level.effectiveOverdriveStartSeconds,
+            parTimeSeconds = level.parTimeSeconds,
+            isBossStage = level.isBoss,
+            earnedStars = 0,
+            playerUnlockedModules = level.unlockedModules,
+            rivalUnlockedModules = level.rivalAllowedModules,
+            salvoSyncUnlocked = level.salvoSyncUnlocked,
+            emergencyPatchUnlocked = level.emergencyPatchUnlocked,
+            tier2UpgradesUnlocked = level.tier2UpgradesUnlocked,
+            rivalCommander = level.rivalCommander,
+            playerAiCommander = playerAiCommander,
+            playerFort = playerFort,
+            rivalFort = rivalFort,
+        )
+    }
+
     fun setPhase(phase: GamePhase) {
         state.phase = phase
     }
@@ -118,8 +183,8 @@ class BastionEngine(
         state.elapsedSeconds += dt
         state.tickCount++
 
-        // 2:30 Overdrive Escalation trigger
-        if (!state.overdriveActive && state.elapsedSeconds >= Tuning.OVERDRIVE_START_SECONDS) {
+        // Overdrive Escalation trigger (2:30 in Skirmish/Ch1/Ch2; earlier in Ch3 Brass Foundry)
+        if (!state.overdriveActive && state.elapsedSeconds >= state.overdriveStartSeconds) {
             state.overdriveActive = true
             state.emitAudio(SimAudioEvent.OVERDRIVE_START, Side.PLAYER, Tuning.VIRTUAL_WIDTH * 0.5f)
             state.vfxEvents.add(VfxEvent.OverdrivePulse(state.elapsedSeconds))
@@ -147,15 +212,28 @@ class BastionEngine(
         checkMatchEnd()
     }
 
+    // --- Stage Unlock Queries (Full roster in Skirmish & Ch 2-3; progressive in Ch 1) ---
+
+    fun isModuleUnlocked(side: Side, type: ModuleType): Boolean =
+        type in state.unlockedModulesFor(side)
+
+    fun isTier2UpgradeUnlocked(side: Side): Boolean = state.tier2UpgradesUnlocked
+
+    fun isSalvoSyncUnlocked(side: Side): Boolean = state.salvoSyncUnlocked
+
+    fun isEmergencyPatchUnlocked(side: Side): Boolean = state.emergencyPatchUnlocked
+
     // --- Shared Public Commands (Used identically by Player UI and Fair AI) ---
 
     fun canAffordBuild(side: Side, type: ModuleType): Boolean {
+        if (!isModuleUnlocked(side, type)) return false
         val fort = state.fortOf(side)
         return fort.munitions >= type.munitionsCost.toFloat() && fort.power >= type.powerCost.toFloat()
     }
 
     fun buildModule(side: Side, slotIndex: Int, type: ModuleType): Boolean {
         if (state.phase != GamePhase.PLAYING) return false
+        if (!isModuleUnlocked(side, type)) return false
         val fort = state.fortOf(side)
         if (slotIndex !in fort.slots.indices) return false
         val slot = fort.slots[slotIndex]
@@ -189,6 +267,7 @@ class BastionEngine(
     }
 
     fun canAffordUpgrade(side: Side, slotIndex: Int): Boolean {
+        if (!isTier2UpgradeUnlocked(side)) return false
         val fort = state.fortOf(side)
         if (slotIndex !in fort.slots.indices) return false
         val slot = fort.slots[slotIndex]
@@ -200,6 +279,7 @@ class BastionEngine(
 
     fun upgradeModule(side: Side, slotIndex: Int): Boolean {
         if (state.phase != GamePhase.PLAYING) return false
+        if (!isTier2UpgradeUnlocked(side)) return false
         val fort = state.fortOf(side)
         if (slotIndex !in fort.slots.indices) return false
         val slot = fort.slots[slotIndex]
@@ -277,6 +357,7 @@ class BastionEngine(
 
     fun triggerSalvoSync(side: Side): Boolean {
         if (state.phase != GamePhase.PLAYING) return false
+        if (!isSalvoSyncUnlocked(side)) return false
         val fort = state.fortOf(side)
         if (fort.salvoSyncCooldown > 0f || fort.salvoSyncHoldTimer > 0f) return false
         if (fort.readyWeaponCount() <= 0) return false
@@ -300,6 +381,7 @@ class BastionEngine(
 
     fun triggerEmergencyPatch(side: Side, preferredTargetIndex: Int? = null): Boolean {
         if (state.phase != GamePhase.PLAYING) return false
+        if (!isEmergencyPatchUnlocked(side)) return false
         val fort = state.fortOf(side)
         if (fort.emergencyPatchCooldown > 0f) return false
 
@@ -407,6 +489,61 @@ class BastionEngine(
         mortarSlot.hp = ModuleType.LIGHT_MORTAR.baseHp
         mortarSlot.reloadTimer = Tuning.STARTER_MORTAR_INITIAL_RELOAD
         mortarSlot.targetIndex = Tuning.STARTER_MORTAR_SLOT
+
+        return fort
+    }
+
+    private fun createCampaignFort(
+        side: Side,
+        presets: List<PresetSlot>,
+        coreHp: Float,
+        startingMunitions: Float,
+        startingPower: Float,
+    ): FortState {
+        val placements = FortLayout.placementsFor(side)
+        val slots = placements.map { FortSlot(index = it.slotIndex, placement = it) }
+        val fort = FortState(
+            side = side,
+            core = FortLayout.corePlacementFor(side, coreHp),
+            slots = slots,
+            munitions = startingMunitions.coerceIn(0f, Tuning.MAX_MUNITIONS),
+            power = startingPower.coerceIn(0f, Tuning.MAX_POWER),
+            totalMunitionsEarned = startingMunitions.coerceIn(0f, Tuning.MAX_MUNITIONS),
+            totalPowerEarned = startingPower.coerceIn(0f, Tuning.MAX_POWER),
+        )
+
+        for (i in 0 until presets.size) {
+            val preset = presets[i]
+            val slot = fort.slots[preset.slotIndex]
+            val type = preset.moduleType
+            val hp = if (preset.tier >= 2) {
+                (type.baseHp * Tuning.UPGRADE_HP_MULTIPLIER).roundToInt().toFloat()
+            } else {
+                type.baseHp
+            }
+            slot.state = SlotState.READY
+            slot.moduleType = type
+            slot.tier = preset.tier
+            slot.maxHp = hp
+            slot.hp = hp
+            slot.buildDuration = 0f
+            slot.buildRemaining = 0f
+            slot.upgrading = false
+            slot.upgradeRemaining = 0f
+            slot.reloadTimer = if (type.isWeapon) {
+                preset.initialReloadSeconds ?: (baseReloadSeconds(type) * 0.5f)
+            } else {
+                0f
+            }
+            slot.targetIndex = preset.targetIndex
+            slot.holdingForSalvo = false
+            slot.flakCooldown = 0f
+        }
+
+        recalculateShieldCap(fort)
+        if (fort.shieldBarrierMaxHp > 0f) {
+            fort.shieldBarrierHp = fort.shieldBarrierMaxHp
+        }
 
         return fort
     }
@@ -596,10 +733,13 @@ class BastionEngine(
             toY = targetY,
             highArc = isMortar,
             out = launchScratch,
+            windForce = state.windForce,
         )
 
-        val lateEscalationMult = if (state.elapsedSeconds > Tuning.LATE_OVERDRIVE_START_SECONDS) {
-            1f + (state.elapsedSeconds - Tuning.LATE_OVERDRIVE_START_SECONDS) * Tuning.LATE_OVERDRIVE_DAMAGE_RATE_PER_SEC
+        val lateOverdriveStart = state.overdriveStartSeconds +
+            (Tuning.LATE_OVERDRIVE_START_SECONDS - Tuning.OVERDRIVE_START_SECONDS)
+        val lateEscalationMult = if (state.elapsedSeconds > lateOverdriveStart) {
+            1f + (state.elapsedSeconds - lateOverdriveStart) * Tuning.LATE_OVERDRIVE_DAMAGE_RATE_PER_SEC
         } else {
             1f
         }
@@ -669,7 +809,14 @@ class BastionEngine(
             val attackerFort = state.fortOf(proj.owner)
             val defenderFort = state.fortOf(proj.owner.opponent())
 
-            BastionBallistics.stepProjectileInto(proj, dt, defenderFort, state.overdriveActive, stepScratch)
+            BastionBallistics.stepProjectileInto(
+                proj = proj,
+                dt = dt,
+                defenderFort = defenderFort,
+                overdriveActive = state.overdriveActive,
+                out = stepScratch,
+                windForce = state.windForce,
+            )
             when (stepScratch.kind) {
                 BastionBallistics.StepResultKind.IN_FLIGHT -> Unit
 
@@ -870,6 +1017,28 @@ class BastionEngine(
                 Side.PLAYER,
                 Tuning.VIRTUAL_WIDTH * 0.5f,
             )
+        }
+
+        val playerWon = state.winner == Side.PLAYER
+        state.earnedStars = if (state.matchMode == MatchMode.CAMPAIGN) {
+            CampaignCatalog.evaluateStars(
+                won = playerWon,
+                coreHpRatio = state.playerFort.core.hpRatio,
+                elapsedSeconds = state.elapsedSeconds,
+                parTimeSeconds = state.parTimeSeconds,
+            )
+        } else {
+            evaluateSkirmishStars(playerWon, state.elapsedSeconds)
+        }
+    }
+
+    private fun evaluateSkirmishStars(won: Boolean, durationSeconds: Float): Int {
+        if (!won) return 0
+        if (!durationSeconds.isFinite()) return 1
+        return when {
+            durationSeconds <= Tuning.OVERDRIVE_START_SECONDS + 30f -> 3
+            durationSeconds <= Tuning.TARGET_MATCH_MAX_SECONDS -> 2
+            else -> 1
         }
     }
 

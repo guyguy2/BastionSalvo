@@ -13,11 +13,13 @@ import java.nio.charset.StandardCharsets
  */
 object BastionSaveCodec {
 
-    private const val MAGIC = "BSALVO1"
+    const val MAGIC_V1 = "BSALVO1"
+    const val MAGIC_V2 = "BSALVO2"
     private val MAX_COMMANDER_INDEX = CommanderId.entries.size - 1
+    private val MAX_CAMPAIGN_LEVEL_INDEX = Tuning.CAMPAIGN_TOTAL_LEVELS - 1
 
     fun encode(data: BastionSaveData): String {
-        val body = buildString(256) {
+        val body = buildString(384) {
             append("unlocked=").append(data.unlockedCommanderIndex.coerceIn(0, MAX_COMMANDER_INDEX)).append('\n')
             append("matches=").append(data.totalMatchesPlayed.coerceAtLeast(0)).append('\n')
             append("wins=").append(data.totalWins.coerceAtLeast(0)).append('\n')
@@ -29,8 +31,28 @@ object BastionSaveCodec {
 
             val bestTimesStr = data.bestWinSeconds.entries
                 .sortedBy { it.key.ordinal }
-                .joinToString(",") { "${it.key.name}:${it.value.coerceAtLeast(1)}" }
+                .joinToString(",") { "${it.key.name}:${it.value.coerceIn(1, 3600)}" }
             append("bestTimes=").append(bestTimesStr).append('\n')
+
+            append("campaignUnlocked=")
+                .append(data.campaignUnlockedLevelIndex.coerceIn(0, MAX_CAMPAIGN_LEVEL_INDEX))
+                .append('\n')
+
+            val campaignStarsStr = data.campaignStars.entries
+                .mapNotNull { (code, star) ->
+                    if (star !in 1..3) null else CampaignCatalog.findByCode(code)?.let { it to star }
+                }
+                .sortedBy { it.first.levelIndex }
+                .joinToString(",") { "${it.first.code}:${it.second}" }
+            append("campaignStars=").append(campaignStarsStr).append('\n')
+
+            val campaignBestTimesStr = data.campaignBestSeconds.entries
+                .mapNotNull { (code, sec) ->
+                    if (sec <= 0) null else CampaignCatalog.findByCode(code)?.let { it to sec.coerceAtMost(3600) }
+                }
+                .sortedBy { it.first.levelIndex }
+                .joinToString(",") { "${it.first.code}:${it.second}" }
+            append("campaignBestTimes=").append(campaignBestTimesStr).append('\n')
 
             val s = data.settings
             append("sfx=").append(s.sfxEnabled).append('\n')
@@ -43,14 +65,17 @@ object BastionSaveCodec {
 
         val crc = fnv1a32Hex(body)
         return buildString(body.length + 32) {
-            append(MAGIC).append('\n')
+            append(MAGIC_V2).append('\n')
             append(body)
             append("crc=").append(crc).append('\n')
         }
     }
 
     /**
-     * Decodes a serialized save payload.
+     * Decodes a serialized `BSALVO2` or legacy `BSALVO1` save payload.
+     *
+     * Legacy `BSALVO1` payloads migrate seamlessly with `campaignUnlockedLevelIndex = 0` and
+     * empty campaign maps while preserving all Skirmish progress and settings.
      *
      * When `requireValidChecksum` is `true`, a mismatched or missing `crc` returns `null` so
      * `readSafe(file)` can seamlessly fall back to `.bak`. When `false` (default `decode`),
@@ -62,7 +87,8 @@ object BastionSaveCodec {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toList()
-        if (normalizedLines.firstOrNull() != MAGIC) return null
+        val header = normalizedLines.firstOrNull()
+        if (header != MAGIC_V1 && header != MAGIC_V2) return null
 
         val bodyLines = mutableListOf<String>()
         var declaredCrc: String? = null
@@ -87,6 +113,9 @@ object BastionSaveCodec {
         var wins = 0
         val stars = mutableMapOf<CommanderId, Int>()
         val bestTimes = mutableMapOf<CommanderId, Int>()
+        var campaignUnlocked = 0
+        val campaignStars = mutableMapOf<String, Int>()
+        val campaignBestTimes = mutableMapOf<String, Int>()
         var sfx = true
         var music = true
         var haptics = true
@@ -106,6 +135,9 @@ object BastionSaveCodec {
                 "wins" -> wins = value.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 "stars" -> parseCommanderIntMap(value, 1, 3, stars)
                 "bestTimes" -> parseCommanderIntMap(value, 1, 3600, bestTimes)
+                "campaignUnlocked" -> campaignUnlocked = value.toIntOrNull()?.coerceIn(0, MAX_CAMPAIGN_LEVEL_INDEX) ?: 0
+                "campaignStars" -> parseCampaignIntMap(value, 1, 3, campaignStars)
+                "campaignBestTimes" -> parseCampaignIntMap(value, 1, 3600, campaignBestTimes)
                 "sfx" -> sfx = value.toBooleanStrictOrNull() ?: true
                 "music" -> music = value.toBooleanStrictOrNull() ?: true
                 "haptics" -> haptics = value.toBooleanStrictOrNull() ?: true
@@ -140,6 +172,9 @@ object BastionSaveCodec {
                 showTargetArcs = showTargetArcs,
                 defaultSimSpeed = defaultSpeed,
             ),
+            campaignUnlockedLevelIndex = campaignUnlocked,
+            campaignStars = campaignStars,
+            campaignBestSeconds = campaignBestTimes,
         )
     }
 
@@ -217,6 +252,25 @@ object BastionSaveCodec {
             val num = parts[1].trim().toIntOrNull() ?: continue
             if (num in minVal..maxVal) {
                 out[commander] = num
+            }
+        }
+    }
+
+    private fun parseCampaignIntMap(
+        raw: String,
+        minVal: Int,
+        maxVal: Int,
+        out: MutableMap<String, Int>,
+    ) {
+        if (raw.isBlank()) return
+        for (entry in raw.split(',')) {
+            val parts = entry.split(':')
+            if (parts.size != 2) continue
+            val code = parts[0].trim()
+            if (CampaignCatalog.findByCode(code) == null) continue
+            val num = parts[1].trim().toIntOrNull() ?: continue
+            if (num in minVal..maxVal) {
+                out[code] = num
             }
         }
     }

@@ -132,6 +132,17 @@ object Tuning {
     const val EMERGENCY_PATCH_HEAL_HP = 80f
     const val EMERGENCY_PATCH_COOLDOWN_SECONDS = 18f
 
+    // --- Campaign progression, 3-star mastery & Chapter 2 wind ---
+    const val CAMPAIGN_CHAPTER_COUNT = 3
+    const val CAMPAIGN_LEVELS_PER_CHAPTER = 6
+    const val CAMPAIGN_TOTAL_LEVELS = CAMPAIGN_CHAPTER_COUNT * CAMPAIGN_LEVELS_PER_CHAPTER // 18
+    const val CAMPAIGN_MAX_STARS = CAMPAIGN_TOTAL_LEVELS * 3 // 54
+    const val STAR_TWO_CORE_HP_RATIO = 0.60f
+    const val STAR_THREE_CORE_HP_RATIO = 0.85f
+    const val WIND_MORTAR_ACCEL_SCALE = 85f // Horizontal wind acceleration (u/s^2) on high-arc Mortars at |windForce|=1
+    const val WIND_MORTAR_FLIGHT_TIME_SCALE = 0.14f // Headwind slows / tailwind hastens Mortar flight time
+    const val MAX_WIND_FORCE = 1.0f
+
     // --- Fair AI cadence (never cheats resources, power, build time, or reload) ---
     const val AI_THINK_INTERVAL_MIN_SECONDS = 0.9f
     const val AI_THINK_INTERVAL_MAX_SECONDS = 1.5f

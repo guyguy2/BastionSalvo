@@ -81,7 +81,7 @@ object BastionAiSystem {
             engine.setRepairPriority(side, if (endangeredIdx >= 0) endangeredIdx else null)
         }
 
-        if (fort.emergencyPatchCooldown > 0f) return
+        if (!engine.isEmergencyPatchUnlocked(side) || fort.emergencyPatchCooldown > 0f) return
 
         val coreNeedsPatch = fort.core.hpRatio <= profile.patchHpThreshold
         var criticalBayNeedsPatch = false
@@ -113,7 +113,7 @@ object BastionAiSystem {
         profile: CommanderProfile,
         prng: SplitMix64,
     ) {
-        if (fort.salvoSyncCooldown > 0f || fort.salvoSyncHoldTimer > 0f) return
+        if (!engine.isSalvoSyncUnlocked(side) || fort.salvoSyncCooldown > 0f || fort.salvoSyncHoldTimer > 0f) return
         val readyWeapons = fort.readyWeaponCount()
         if (readyWeapons < 2) return
 
@@ -287,15 +287,17 @@ object BastionAiSystem {
             }
         }
 
-        // Evaluate best build candidate
+        // Evaluate best build candidate (respecting stage module unlocks)
+        val windForce = engine.state.windForce
         var bestBuildType: ModuleType? = null
         var bestBuildScore = Float.NEGATIVE_INFINITY
         if (openCount > 0) {
             val entries = ModuleType.entries
             for (i in 0 until entries.size) {
                 val type = entries[i]
+                if (!engine.isModuleUnlocked(side, type)) continue
                 val score = scoreBuildModule(
-                    type, fort, profile, overdrive,
+                    type, side, fort, profile, overdrive, windForce,
                     ownMortars, ownCannons, ownWeapons, ownFlak, ownShield, ownRepair, ownDynamo,
                     enemyMortars, enemyCannons, enemyFlak, enemyShield,
                 ) + prng.nextFloat(0f, 6f)
@@ -306,10 +308,11 @@ object BastionAiSystem {
             }
         }
 
-        // Evaluate best upgrade candidate
+        // Evaluate best upgrade candidate (respecting Tier-2 unlock gating)
+        val upgradesAllowed = engine.isTier2UpgradeUnlocked(side)
         var bestUpgradeSlot: FortSlot? = null
         var bestUpgradeScore = Float.NEGATIVE_INFINITY
-        if (hasUpgradable) {
+        if (hasUpgradable && upgradesAllowed) {
             for (i in 0 until slots.size) {
                 val slot = slots[i]
                 if (!slot.isReady || slot.tier != 1 || slot.upgrading) continue
@@ -357,7 +360,7 @@ object BastionAiSystem {
                     val type = entries[i]
                     if (!engine.canAffordBuild(side, type)) continue
                     val score = scoreBuildModule(
-                        type, fort, profile, overdrive,
+                        type, side, fort, profile, overdrive, windForce,
                         ownMortars, ownCannons, ownWeapons, ownFlak, ownShield, ownRepair, ownDynamo,
                         enemyMortars, enemyCannons, enemyFlak, enemyShield,
                     )
@@ -371,7 +374,7 @@ object BastionAiSystem {
                     if (chosenIdx >= 0) return engine.buildModule(side, chosenIdx, fallbackType)
                 }
             }
-            if (hasUpgradable) {
+            if (hasUpgradable && upgradesAllowed) {
                 var fallbackSlot: FortSlot? = null
                 var fallbackScore = Float.NEGATIVE_INFINITY
                 for (i in 0 until slots.size) {
@@ -397,9 +400,11 @@ object BastionAiSystem {
 
     private fun scoreBuildModule(
         type: ModuleType,
+        side: Side,
         fort: FortState,
         profile: CommanderProfile,
         overdrive: Boolean,
+        windForce: Float,
         ownMortars: Int,
         ownCannons: Int,
         ownWeapons: Int,
@@ -413,12 +418,19 @@ object BastionAiSystem {
         enemyShield: Int,
     ): Float {
         var score = 35f * profile.baseWeightFor(type)
+        val tailwind = if (windForce != 0f) {
+            windForce * if (side == Side.PLAYER) 1f else -1f
+        } else {
+            0f
+        }
 
         when (type) {
             ModuleType.LIGHT_MORTAR -> {
                 if (ownWeapons < profile.minWeaponsDesired) score += 24f
                 if (enemyShield > 0) score += 24f * profile.counterReactivity
                 if (enemyFlak >= 2) score -= 18f * profile.counterReactivity
+                if (tailwind < -0.25f) score -= 6f * profile.counterReactivity
+                else if (tailwind > 0.25f) score += 6f * profile.counterReactivity
                 if (overdrive) score += 16f
                 if (ownMortars >= 3) score -= 20f
             }
@@ -426,6 +438,7 @@ object BastionAiSystem {
                 if (ownWeapons < profile.minWeaponsDesired) score += 26f
                 if (enemyFlak > 0) score += 26f * profile.counterReactivity
                 if (enemyShield > 0 && ownMortars == 0) score -= 14f * profile.counterReactivity
+                if (tailwind < -0.25f) score += 8f * profile.counterReactivity
                 if (overdrive) score += 22f
                 if (ownCannons >= 3) score -= 20f
             }
@@ -512,7 +525,8 @@ object BastionAiSystem {
         val weapons = mortars + cannons
 
         // Break double-Flak deadlocks: if we only have Mortars into 2+ enemy Flaks, swap a redundant Flak/Dynamo for Cannon space
-        if (weapons < 3 || (cannons == 0 && enemy.countReady(ModuleType.FLAK_TURRET) >= 2)) {
+        val canBuildCannon = engine.isModuleUnlocked(side, ModuleType.DIRECT_CANNON)
+        if (weapons < 3 || (canBuildCannon && cannons == 0 && enemy.countReady(ModuleType.FLAK_TURRET) >= 2)) {
             val slots = fort.slots
             var dynamoCount = 0
             var lastDynamoIdx = -1
