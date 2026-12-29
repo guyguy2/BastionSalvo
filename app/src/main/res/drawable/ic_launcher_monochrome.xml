@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Fort turret base inside 66dp safe zone (center 54,54, r<=33) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,62 L74,62 L70,74 L38,74 Z" />
+    <!-- Battlement shield rim -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,54 L44,54 L44,58 L50,58 L50,54 L58,54 L58,58 L64,58 L64,54 L72,54 L72,61 L36,61 Z" />
+    <!-- Angled mortar barrel -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,53 L60,34 L67,41 L50,58 Z" />
+    <!-- Muzzle burst puff -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65,33 L68,28 L71,33 L76,34 L72,38 L73,43 L68,40 L63,43 L64,38 Z" />
+</vector>

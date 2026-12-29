@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BastionSalvo.Base" parent="@android:style/Theme.NoTitleBar">
+        <item name="android:windowBackground">@color/bastion_sky_bg</item>
+        <item name="android:colorBackground">@color/bastion_sky_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="Theme.BastionSalvo" parent="Theme.BastionSalvo.Base" />
+
+    <!-- Android 12+ system splash theme matching daytime Toy-Box sky polarity. -->
+    <style name="Theme.BastionSalvo.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/bastion_sky_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/splash_icon_bg</item>
+        <item name="postSplashScreenTheme">@style/Theme.BastionSalvo</item>
+    </style>
+</resources>
