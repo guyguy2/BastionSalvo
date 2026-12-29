@@ -78,10 +78,10 @@ object BastionUiPrimitives {
         shapes.rect(x, y + r, r, h - 2f * r)
         shapes.rect(x + w - r, y + r, r, h - 2f * r)
         if (r > 0.5f) {
-            shapes.circle(x + r, y + r, r, 12)
-            shapes.circle(x + w - r, y + r, r, 12)
-            shapes.circle(x + r, y + h - r, r, 12)
-            shapes.circle(x + w - r, y + h - r, r, 12)
+            shapes.arc(x + r, y + r, r, 180f, 90f, 6)
+            shapes.arc(x + w - r, y + r, r, 270f, 90f, 6)
+            shapes.arc(x + r, y + h - r, r, 90f, 90f, 6)
+            shapes.arc(x + w - r, y + h - r, r, 0f, 90f, 6)
         }
     }
 
