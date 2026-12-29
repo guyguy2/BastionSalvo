@@ -1,0 +1,1107 @@
+package com.happypuppy.bastionsalvo.render
+
+import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.GL20
+import com.badlogic.gdx.graphics.g2d.SpriteBatch
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.graphics.glutils.ShapeRenderer
+import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.utils.viewport.ExtendViewport
+import com.happypuppy.bastionsalvo.sim.BastionMatchState
+import com.happypuppy.bastionsalvo.sim.FortSlot
+import com.happypuppy.bastionsalvo.sim.FortState
+import com.happypuppy.bastionsalvo.sim.ModuleType
+import com.happypuppy.bastionsalvo.sim.ProjectileKind
+import com.happypuppy.bastionsalvo.sim.Side
+import com.happypuppy.bastionsalvo.sim.SlotState
+import com.happypuppy.bastionsalvo.sim.TargetIndices
+import com.happypuppy.bastionsalvo.sim.Tuning
+import com.happypuppy.bastionsalvo.sim.VfxEvent
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Reusable zero-allocation hints passed from input/UI controller into [BastionWorldRenderer].
+ */
+class BastionRenderHints {
+    var selectedPlayerSlot: Int = -1
+    var highlightedEnemyTarget: Int = NO_HIGHLIGHT
+    var dragFromX: Float = 0f
+    var dragFromY: Float = 0f
+    var dragToX: Float = 0f
+    var dragToY: Float = 0f
+    var isDraggingTarget: Boolean = false
+    var showTargetArcs: Boolean = true
+    var reducedMotion: Boolean = false
+    var animTime: Float = 0f
+
+    companion object {
+        const val NO_HIGHLIGHT = -99
+    }
+}
+
+/**
+ * Zero-allocation libGDX world renderer for Bastion Salvo's 16-bit Toy-Box Brass & Timber diorama.
+ *
+ * Strict painter's order minimizes GPU state switches:
+ * 1. Backdrop pass (`SpriteBatch`): cover-aspect sunlit valley (no pillarboxes on ultra-wide screens).
+ * 2. Fort grounding pass (`ShapeRenderer` with `GL_BLEND`): soft contact shadows, timber-brass
+ *    terraced plinths, empty slot affordances, and overdrive horizon warmth.
+ * 3. World sprite pass (`SpriteBatch`): flags, Core Reactors, bunker bay frames, crew, modules,
+ *    Tier-2 crowns, scaffolding stages, rubble, rotating brass shells, flak puffballs, and rivet strips.
+ * 4. Blended vector FX & telemetry pass (`ShapeRenderer` with `GL_BLEND` re-enabled after
+ *    `SpriteBatch.end()`): dotted target arcs, shield domes & ripple rings, muzzle starbursts,
+ *    selection highlights, Salvo Sync charge halos, HP bars, build/reload progress bars, and sparks.
+ */
+class BastionWorldRenderer(
+    private val sprites: BastionSprites,
+) {
+    // Pre-allocated colors (zero allocations inside render()).
+    private val tintWhite = Color(1f, 1f, 1f, 1f)
+    private val tintBackdrop = Color(0.96f, 0.97f, 0.98f, 1f)
+    private val tintBackdropOverdrive = Color(1.0f, 0.94f, 0.85f, 1f)
+    private val tintHitFlash = Color(1.0f, 0.96f, 0.82f, 1f)
+    private val tintTemp = Color(1f, 1f, 1f, 1f)
+
+    private val colInk = rgb(Tuning.INK_OUTLINE_HEX)
+    private val colBrass = rgb(Tuning.BRASS_ACCENT_HEX)
+    private val colTimber = rgb(Tuning.TIMBER_BEAM_HEX)
+    private val colTimberDark = Color(0.41f, 0.27f, 0.12f, 1f)
+    private val colShadow = Color(0.11f, 0.14f, 0.21f, 0.28f)
+    private val colSlotEmptyFill = Color(0.08f, 0.12f, 0.20f, 0.28f)
+    private val colSlotEmptyBorder = Color(0.85f, 0.61f, 0.15f, 0.68f)
+    private val colSelectGlow = Color(0.98f, 0.82f, 0.22f, 0.92f)
+    private val colSelectFill = Color(0.98f, 0.82f, 0.22f, 0.18f)
+    private val colEnemyLock = Color(0.96f, 0.42f, 0.24f, 0.92f)
+    private val colSalvoHalo = Color(1.0f, 0.84f, 0.25f, 0.85f)
+
+    private val colArcPlayer = Color(1.0f, 0.72f, 0.12f, 0.96f)
+    private val colArcPlayerDim = Color(1.0f, 0.68f, 0.10f, 0.86f)
+    private val colArcRival = Color(1.0f, 0.48f, 0.16f, 0.72f)
+    private val colArcOutline = Color(0.11f, 0.14f, 0.21f, 0.42f)
+    private val colArcDrag = Color(0.37f, 0.91f, 1.0f, 0.95f)
+
+    private val colShieldPlayerFill = Color(0.22f, 0.78f, 0.98f, 0.22f)
+    private val colShieldPlayerRim = Color(0.58f, 0.94f, 1.0f, 0.88f)
+    private val colShieldRivalFill = Color(0.96f, 0.46f, 0.28f, 0.20f)
+    private val colShieldRivalRim = Color(1.0f, 0.72f, 0.52f, 0.84f)
+
+    private val colHpBg = Color(0.08f, 0.11f, 0.20f, 0.88f)
+    private val colHpGreen = Color(0.20f, 0.78f, 0.44f, 1f)
+    private val colHpAmber = Color(0.96f, 0.68f, 0.14f, 1f)
+    private val colHpRed = Color(0.88f, 0.28f, 0.28f, 1f)
+    private val colReloadFill = Color(0.22f, 0.83f, 0.93f, 0.92f)
+    private val colBuildFill = Color(0.98f, 0.75f, 0.14f, 0.95f)
+    private val colRepairGreen = Color(0.24f, 0.90f, 0.52f, 0.95f)
+    private val colMuzzleCore = Color(1.0f, 0.96f, 0.70f, 0.95f)
+    private val colMuzzleOuter = Color(1.0f, 0.58f, 0.16f, 0.82f)
+    private val colOverdriveTint = Color(1.0f, 0.55f, 0.14f, 0.16f)
+
+    // Pre-allocated VFX pools (zero allocations in render()).
+    private val flakPool = Array(MAX_FLAK_FX) { PuffFx() }
+    private val rivetPool = Array(MAX_RIVET_FX) { StripFx() }
+    private val muzzlePool = Array(MAX_MUZZLE_FX) { MuzzleFx() }
+    private val ripplePool = Array(MAX_RIPPLE_FX) { RippleFx() }
+    private val repairPool = Array(MAX_REPAIR_FX) { SparkFx() }
+    private val arcXs = FloatArray(ARC_DOT_COUNT)
+    private val arcYs = FloatArray(ARC_DOT_COUNT)
+
+    // Pre-allocated unit region wrapper for flipped/unflipped draws without allocating.
+    private val tmpRegion = TextureRegion()
+
+    fun resetEffects() {
+        for (i in flakPool.indices) flakPool[i].active = false
+        for (i in rivetPool.indices) rivetPool[i].active = false
+        for (i in muzzlePool.indices) muzzlePool[i].active = false
+        for (i in ripplePool.indices) ripplePool[i].active = false
+        for (i in repairPool.indices) repairPool[i].active = false
+    }
+
+    /**
+     * Ingests visual effect events drained from `BastionEngine` into fixed-size object pools.
+     */
+    fun ingestVfxEvents(events: List<VfxEvent>) {
+        val count = events.size
+        for (i in 0 until count) {
+            when (val ev = events[i]) {
+                is VfxEvent.FlakPuffball -> spawnFlak(ev.x, ev.y, ev.radius * 1.45f)
+                is VfxEvent.ShellImpact -> {
+                    spawnRivet(ev.x, ev.y, if (ev.kind == ProjectileKind.MORTAR) 62f else 48f, 0.42f)
+                    spawnMuzzle(ev.x, ev.y, 1f, ev.radius * 0.85f, 0.16f)
+                }
+                is VfxEvent.RivetBurst -> {
+                    val size = if (ev.isCore) 108f else 78f
+                    spawnRivet(ev.x, ev.y, size, if (ev.isCore) 0.65f else 0.50f)
+                    spawnFlak(ev.x, ev.y, if (ev.isCore) 76f else 52f)
+                }
+                is VfxEvent.MuzzleFlash -> {
+                    val dir = if (ev.side == Side.PLAYER) 1f else -1f
+                    val r = if (ev.kind == ProjectileKind.MORTAR) 18f else 15f
+                    spawnMuzzle(ev.x, ev.y, dir, r, 0.14f)
+                }
+                is VfxEvent.ShieldRipple -> spawnRipple(ev.side, ev.x, ev.y, ev.broken)
+                is VfxEvent.RepairSpark -> spawnRepair(ev.x, ev.y)
+                is VfxEvent.BuildComplete -> spawnRivet(ev.x, ev.y, if (ev.upgraded) 66f else 52f, 0.38f)
+                is VfxEvent.SalvoCharge,
+                is VfxEvent.SalvoVolley,
+                is VfxEvent.OverdrivePulse,
+                -> Unit
+            }
+        }
+    }
+
+    /**
+     * Advances pooled FX timers. Call once per frame with clamped dt.
+     */
+    fun update(dt: Float, reducedMotion: Boolean) {
+        val step = if (reducedMotion) dt * 1.4f else dt
+        for (i in flakPool.indices) {
+            val fx = flakPool[i]
+            if (fx.active) {
+                fx.age += step
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+        for (i in rivetPool.indices) {
+            val fx = rivetPool[i]
+            if (fx.active) {
+                fx.age += step
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+        for (i in muzzlePool.indices) {
+            val fx = muzzlePool[i]
+            if (fx.active) {
+                fx.age += step
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+        for (i in ripplePool.indices) {
+            val fx = ripplePool[i]
+            if (fx.active) {
+                fx.age += step
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+        for (i in repairPool.indices) {
+            val fx = repairPool[i]
+            if (fx.active) {
+                fx.age += step
+                if (!reducedMotion) {
+                    fx.y += 28f * step
+                }
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+    }
+
+    /**
+     * Renders the complete Toy-Box diorama battlefield with zero per-frame allocations.
+     */
+    fun render(
+        viewport: ExtendViewport,
+        batch: SpriteBatch,
+        shapes: ShapeRenderer,
+        state: BastionMatchState,
+        hints: BastionRenderHints,
+    ) {
+        val worldW = viewport.worldWidth
+        val worldH = viewport.worldHeight
+        val leftX = viewport.camera.position.x - worldW * 0.5f
+        val bottomY = viewport.camera.position.y - worldH * 0.5f
+
+        var shakeX = 0f
+        var shakeY = 0f
+        if (!hints.reducedMotion && state.screenShake > 0.05f) {
+            val mag = state.screenShake
+            shakeX = sin(hints.animTime * 67f) * mag
+            shakeY = cos(hints.animTime * 53f) * mag * 0.65f
+        }
+
+        // 1. BACKDROP PASS (SpriteBatch, cover-aspect scaled to fill ultra-wide screens)
+        batch.projectionMatrix = viewport.camera.combined
+        batch.begin()
+        batch.color = if (state.overdriveActive) tintBackdropOverdrive else tintBackdrop
+        drawCoverBackdrop(batch, leftX, bottomY, worldW, worldH)
+        batch.color = tintWhite
+        batch.end()
+
+        // 2. FORT GROUNDING PASS (ShapeRenderer with GL_BLEND restored after SpriteBatch.end())
+        enableAlphaBlend()
+        shapes.projectionMatrix = viewport.camera.combined
+        shapes.begin(ShapeRenderer.ShapeType.Filled)
+
+        if (state.overdriveActive) {
+            val pulse = if (hints.reducedMotion) 1f else 0.72f + 0.28f * sin(hints.animTime * 4.5f)
+            tintTemp.set(colOverdriveTint.r, colOverdriveTint.g, colOverdriveTint.b, colOverdriveTint.a * pulse)
+            shapes.color = tintTemp
+            shapes.rect(leftX, bottomY, worldW, worldH)
+        }
+
+        drawFortPlinth(shapes, state.playerFort, shakeX, shakeY)
+        drawFortPlinth(shapes, state.rivalFort, shakeX, shakeY)
+        drawEmptySlotBases(shapes, state.playerFort, hints, shakeX, shakeY, isPlayer = true)
+        drawEmptySlotBases(shapes, state.rivalFort, hints, shakeX, shakeY, isPlayer = false)
+        shapes.end()
+
+        // 3. WORLD SPRITE PASS (SpriteBatch)
+        batch.begin()
+        batch.color = tintWhite
+
+        // Waving faction pennant flags behind rear Core Reactors
+        drawFactionFlag(batch, state.playerFort, hints, shakeX, shakeY)
+        drawFactionFlag(batch, state.rivalFort, hints, shakeX, shakeY)
+
+        // Core Reactors
+        drawCoreReactor(batch, state.playerFort, shakeX, shakeY)
+        drawCoreReactor(batch, state.rivalFort, shakeX, shakeY)
+
+        // Modular Fort Bays (frames, modules, scaffolding, crowns, rubble, crew)
+        drawFortSlotsSprites(batch, state.playerFort, hints, shakeX, shakeY)
+        drawFortSlotsSprites(batch, state.rivalFort, hints, shakeX, shakeY)
+
+        // Flying Brass Shells (rotated along velocity vector)
+        drawProjectiles(batch, state, shakeX, shakeY)
+
+        // Pooled Cotton-Puff Flak Bursts
+        drawFlakPool(batch, shakeX, shakeY)
+
+        // Pooled 4-Frame Rivet/Spark FX Strips
+        drawRivetPool(batch, shakeX, shakeY)
+
+        batch.color = tintWhite
+        batch.end()
+
+        // 4. BLENDED VECTOR FX, ARCS, SHIELDS & DIEGETIC BARS (GL_BLEND re-enabled!)
+        enableAlphaBlend()
+        shapes.begin(ShapeRenderer.ShapeType.Filled)
+
+        // Dotted target arcs (below shield rings and HP bars for clean reading)
+        if (hints.showTargetArcs) {
+            drawTargetArcs(shapes, state.playerFort, state.rivalFort, hints, shakeX, shakeY, isPlayer = true)
+            drawTargetArcs(shapes, state.rivalFort, state.playerFort, hints, shakeX, shakeY, isPlayer = false)
+        }
+        if (hints.isDraggingTarget) {
+            drawDottedArc(
+                shapes,
+                hints.dragFromX + shakeX,
+                hints.dragFromY + shakeY,
+                hints.dragToX + shakeX,
+                hints.dragToY + shakeY,
+                highArc = false,
+                color = colArcDrag,
+                dotRadius = 3.2f,
+                animOffset = if (hints.reducedMotion) 0f else hints.animTime * 1.4f,
+            )
+        }
+
+        // Translucent glowing Shield Domes & hit ripple rings
+        drawShieldDome(shapes, state.playerFort, hints, shakeX, shakeY)
+        drawShieldDome(shapes, state.rivalFort, hints, shakeX, shakeY)
+        drawRipplePool(shapes, shakeX, shakeY)
+
+        // Muzzle flash starbursts
+        drawMuzzlePool(shapes, shakeX, shakeY)
+
+        // Repair emerald cross sparks
+        drawRepairPool(shapes, shakeX, shakeY)
+
+        // Salvo Sync charging halos around holding weapons
+        drawSalvoHoldHalos(shapes, state.playerFort, hints, shakeX, shakeY)
+        drawSalvoHoldHalos(shapes, state.rivalFort, hints, shakeX, shakeY)
+
+        // Slot selection & enemy target-lock corner brackets
+        drawSelectionHighlights(shapes, state, hints, shakeX, shakeY)
+
+        // Crisp diegetic HP bars, build/upgrade bars, and weapon reload pips
+        drawFortBars(shapes, state.playerFort, shakeX, shakeY)
+        drawFortBars(shapes, state.rivalFort, shakeX, shakeY)
+
+        shapes.end()
+    }
+
+    private fun drawCoverBackdrop(
+        batch: SpriteBatch,
+        leftX: Float,
+        bottomY: Float,
+        worldW: Float,
+        worldH: Float,
+    ) {
+        val tex = sprites.backdropValley
+        val scale = maxOf(worldW / tex.width.toFloat(), worldH / tex.height.toFloat())
+        val drawW = tex.width * scale
+        val drawH = tex.height * scale
+        batch.draw(
+            tex,
+            leftX + (worldW - drawW) * 0.5f,
+            bottomY + (worldH - drawH) * 0.5f,
+            drawW,
+            drawH,
+        )
+    }
+
+    private fun drawFortPlinth(shapes: ShapeRenderer, fort: FortState, sx: Float, sy: Float) {
+        val isPlayer = fort.side == Side.PLAYER
+        val left = if (isPlayer) fort.core.x - 10f else fort.slots[2].placement.x - 10f
+        val right = if (isPlayer) {
+            fort.slots[2].placement.x + Tuning.SLOT_WIDTH + 10f
+        } else {
+            fort.core.x + fort.core.width + 10f
+        }
+        val width = right - left
+        val baseY = Tuning.FORT_BASE_Y - 12f + sy
+
+        // Grounded timber cribwork trestle legs & dark earth backing beneath the plinth
+        // so the fort sits physically anchored on the sloping valley hill across all aspects.
+        val skirtH = 38f
+        val legW = 14f
+        val legPositions = 4
+        shapes.color = colShadow
+        shapes.ellipse(left - 12f + sx, baseY - skirtH - 6f, width + 24f, 22f, 24)
+
+        for (i in 0 until legPositions) {
+            val frac = i.toFloat() / (legPositions - 1).toFloat()
+            val lx = left + 10f + frac * (width - 20f - legW) + sx
+            shapes.color = colInk
+            shapes.rect(lx - 2f, baseY - skirtH, legW + 4f, skirtH)
+            shapes.color = colTimberDark
+            shapes.rect(lx, baseY - skirtH + 2f, legW, skirtH - 2f)
+            shapes.color = colTimber
+            shapes.rect(lx + 3f, baseY - skirtH + 2f, legW - 6f, skirtH - 2f)
+            shapes.color = colBrass
+            shapes.circle(lx + legW * 0.5f, baseY - 10f, 2.2f, 8)
+        }
+        // Horizontal lower tie-beam connecting the trestle legs
+        shapes.color = colInk
+        shapes.rect(left + 4f + sx, baseY - 24f, width - 8f, 9f)
+        shapes.color = colTimberDark
+        shapes.rect(left + 6f + sx, baseY - 22f, width - 12f, 5f)
+
+        // Thick ink-outlined timber-and-brass foundation deck beam
+        shapes.color = colInk
+        shapes.rect(left - 2f + sx, baseY - 2f, width + 4f, 16f)
+        shapes.color = colTimberDark
+        shapes.rect(left + sx, baseY, width, 6f)
+        shapes.color = colTimber
+        shapes.rect(left + sx, baseY + 6f, width, 6f)
+
+        // Brass rivet studs spaced evenly along foundation plinth
+        shapes.color = colBrass
+        var rx = left + 12f
+        while (rx < right - 8f) {
+            shapes.circle(rx + sx, baseY + 6f, 2.5f, 8)
+            rx += 28f
+        }
+    }
+
+    private fun drawEmptySlotBases(
+        shapes: ShapeRenderer,
+        fort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+        isPlayer: Boolean,
+    ) {
+        // Keep the rival skyline clean: only show empty build-slot affordances on the player side.
+        if (!isPlayer) return
+        for (i in fort.slots.indices) {
+            val slot = fort.slots[i]
+            if (slot.state != SlotState.EMPTY) continue
+            val p = slot.placement
+            val x = p.x + sx
+            val y = p.y + sy
+            val selected = hints.selectedPlayerSlot == i
+
+            val alpha = if (selected) 0.44f else 0.16f
+            tintTemp.set(colSlotEmptyFill.r, colSlotEmptyFill.g, colSlotEmptyFill.b, alpha)
+            shapes.color = tintTemp
+            shapes.rect(x + 2f, y + 2f, p.width - 4f, p.height - 4f)
+
+            val borderAlpha = if (selected) 0.96f else 0.56f
+            tintTemp.set(colSlotEmptyBorder.r, colSlotEmptyBorder.g, colSlotEmptyBorder.b, borderAlpha)
+            shapes.color = tintTemp
+            drawRectOutline(shapes, x + 2f, y + 2f, p.width - 4f, p.height - 4f, if (selected) 2.5f else 1.5f)
+            val cx = x + p.width * 0.5f
+            val cy = y + p.height * 0.5f
+            shapes.rect(cx - 7f, cy - 1.5f, 14f, 3f)
+            shapes.rect(cx - 1.5f, cy - 7f, 3f, 14f)
+        }
+    }
+
+    private fun drawFactionFlag(
+        batch: SpriteBatch,
+        fort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+    ) {
+        val tex = sprites.flagFor(fort.side)
+        val h = 72f
+        val w = h * (tex.width.toFloat() / tex.height.toFloat())
+        val sway = if (hints.reducedMotion) 0f else sin(hints.animTime * 3.1f + if (fort.side == Side.PLAYER) 0f else 1.4f) * 2.0f
+        // Mount flagpoles clearly on the outer edge of each Core Reactor so HP bars stay unobstructed.
+        val fx = if (fort.side == Side.PLAYER) {
+            fort.core.x - 18f + sx
+        } else {
+            fort.core.x + fort.core.width - w + 18f + sx
+        }
+        val fy = fort.core.y + fort.core.height - 10f + sy
+        batch.draw(
+            tex,
+            fx, fy,
+            w * 0.5f, 4f,
+            w, h,
+            1f, 1f,
+            sway * 0.8f,
+            0, 0, tex.width, tex.height,
+            false, false,
+        )
+    }
+
+    private fun drawCoreReactor(batch: SpriteBatch, fort: FortState, sx: Float, sy: Float) {
+        val core = fort.core
+        val tex = sprites.coreReactorFor(fort.side)
+        batch.color = if (core.flashTimer > 0f) tintHitFlash else tintWhite
+        drawFitted(batch, tex, core.x - 4f + sx, core.y - 2f + sy, core.width + 8f, core.height + 12f, alignBottom = true, flipX = false)
+        batch.color = tintWhite
+    }
+
+    private fun drawFortSlotsSprites(
+        batch: SpriteBatch,
+        fort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+    ) {
+        val frameTex = sprites.fortFrameFor(fort.side)
+        val isPlayer = fort.side == Side.PLAYER
+        val crewTex = sprites.crewFor(fort.side)
+
+        for (i in fort.slots.indices) {
+            val slot = fort.slots[i]
+            val p = slot.placement
+            val x = p.x + sx
+            val y = p.y + sy
+
+            when (slot.state) {
+                SlotState.EMPTY -> Unit
+
+                SlotState.DESTROYED -> {
+                    drawFitted(batch, sprites.slotRubble, x + 2f, y - 2f, p.width - 4f, p.height * 0.78f, alignBottom = true, flipX = !isPlayer)
+                }
+
+                SlotState.BUILDING -> {
+                    batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                    drawFitted(batch, frameTex, x - 3f, y - 2f, p.width + 6f, p.height + 6f, alignBottom = true, flipX = false)
+                    val scaffold = if (slot.buildProgress < 0.5f) {
+                        sprites.scaffoldTimber
+                    } else {
+                        sprites.scaffoldBrass
+                    }
+                    drawFitted(batch, scaffold, x - 2f, y, p.width + 4f, p.height + 4f, alignBottom = true, flipX = false)
+                    batch.color = tintWhite
+                }
+
+                SlotState.READY -> {
+                    val type = slot.moduleType ?: continue
+                    batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                    drawFitted(batch, frameTex, x - 3f, y - 2f, p.width + 6f, p.height + 6f, alignBottom = true, flipX = false)
+
+                    // Optional tiny crew helper peeking near rear deck corner
+                    if (crewTex != null && (type == ModuleType.LIGHT_MORTAR || type == ModuleType.DIRECT_CANNON || type == ModuleType.REPAIR_BAY)) {
+                        val bob = if (hints.reducedMotion) 0f else abs(sin(hints.animTime * 4.2f + i * 1.1f)) * 2.0f
+                        val ch = 26f
+                        val cw = ch * (crewTex.width.toFloat() / crewTex.height.toFloat())
+                        val cx = if (isPlayer) x - 1f else x + p.width - cw + 1f
+                        batch.draw(crewTex, cx, y + 12f + bob, cw, ch)
+                    }
+
+                    // Module sprite with aspect-preserved proportions, recoil kickback & faction-facing flip
+                    val modTex = sprites.moduleTexture(type)
+                    val recoilKick = if (slot.recoilTimer > 0f) {
+                        val k = (slot.recoilTimer / 0.25f).coerceIn(0f, 1f)
+                        (if (isPlayer) -1f else 1f) * k * 5.5f
+                    } else {
+                        0f
+                    }
+                    val boxW = if (type == ModuleType.DIRECT_CANNON) p.width * 1.06f else p.width * 0.88f
+                    val boxH = p.height * 0.86f
+                    val mx = x + (p.width - boxW) * 0.5f + recoilKick + if (type == ModuleType.DIRECT_CANNON) (if (isPlayer) 4f else -4f) else 0f
+                    val my = y + 9f
+                    val flipX = !isPlayer && type != ModuleType.SHIELD_DOME && type != ModuleType.REPAIR_BAY && type != ModuleType.SUPPLY_DYNAMO
+                    drawFitted(batch, modTex, mx, my, boxW, boxH, alignBottom = true, flipX = flipX)
+
+                    // Subtle brass scaffolding overlay during Tier-2 upgrade
+                    if (slot.upgrading) {
+                        drawFitted(batch, sprites.scaffoldBrass, x - 1f, y + 1f, p.width + 2f, p.height + 2f, alignBottom = true, flipX = false)
+                    }
+
+                    // Tier-2 golden brass crown badge above upgraded module
+                    if (slot.tier >= 2) {
+                        val crownTex = sprites.tier2Crown
+                        val ch = 16f
+                        val cw = ch * (crownTex.width.toFloat() / crownTex.height.toFloat())
+                        val cx = x + p.width * 0.5f - cw * 0.5f
+                        val cy = y + p.height - 6f
+                        batch.draw(crownTex, cx, cy, cw, ch)
+                    }
+                    batch.color = tintWhite
+                }
+            }
+        }
+    }
+
+    private fun drawProjectiles(batch: SpriteBatch, state: BastionMatchState, sx: Float, sy: Float) {
+        val count = state.projectiles.size
+        for (i in 0 until count) {
+            val proj = state.projectiles[i]
+            if (!proj.active) continue
+            val tex = sprites.shellTexture(proj.kind)
+            val w = if (proj.kind == ProjectileKind.MORTAR) 26f else 30f
+            val h = w * (tex.height.toFloat() / tex.width.toFloat())
+            val angleDeg = MathUtils.atan2(proj.vy, proj.vx) * MathUtils.radiansToDegrees
+            batch.draw(
+                tex,
+                proj.x - w * 0.5f + sx,
+                proj.y - h * 0.5f + sy,
+                w * 0.5f,
+                h * 0.5f,
+                w,
+                h,
+                1f,
+                1f,
+                angleDeg,
+                0,
+                0,
+                tex.width,
+                tex.height,
+                false,
+                false,
+            )
+        }
+    }
+
+    private fun drawFitted(
+        batch: SpriteBatch,
+        tex: com.badlogic.gdx.graphics.Texture,
+        boxX: Float,
+        boxY: Float,
+        boxW: Float,
+        boxH: Float,
+        alignBottom: Boolean,
+        flipX: Boolean,
+    ) {
+        val scale = minOf(boxW / tex.width.toFloat(), boxH / tex.height.toFloat())
+        val drawW = tex.width * scale
+        val drawH = tex.height * scale
+        val drawX = boxX + (boxW - drawW) * 0.5f
+        val drawY = if (alignBottom) boxY else boxY + (boxH - drawH) * 0.5f
+        tmpRegion.setRegion(tex)
+        if (tmpRegion.isFlipX != flipX) {
+            tmpRegion.flip(true, false)
+        }
+        batch.draw(tmpRegion, drawX, drawY, drawW, drawH)
+    }
+
+    private fun drawFlakPool(batch: SpriteBatch, sx: Float, sy: Float) {
+        val tex = sprites.fxFlakPuff
+        for (i in flakPool.indices) {
+            val fx = flakPool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            val scale = 0.55f + 0.65f * sqrt(t)
+            val alpha = 1f - t * t
+            val size = fx.size * scale
+            tintTemp.set(1f, 1f, 1f, alpha)
+            batch.color = tintTemp
+            batch.draw(tex, fx.x - size * 0.5f + sx, fx.y - size * 0.5f + sy, size, size)
+        }
+        batch.color = tintWhite
+    }
+
+    private fun drawRivetPool(batch: SpriteBatch, sx: Float, sy: Float) {
+        val frames = sprites.rivetSparkFrames
+        val maxFrame = frames.size - 1
+        for (i in rivetPool.indices) {
+            val fx = rivetPool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            val frameIdx = (t * frames.size).toInt().coerceIn(0, maxFrame)
+            val region = frames[frameIdx]
+            val alpha = (1f - t * 0.65f).coerceIn(0f, 1f)
+            tintTemp.set(1f, 1f, 1f, alpha)
+            batch.color = tintTemp
+            val size = fx.size
+            batch.draw(region, fx.x - size * 0.5f + sx, fx.y - size * 0.5f + sy, size, size)
+        }
+        batch.color = tintWhite
+    }
+
+    private fun drawTargetArcs(
+        shapes: ShapeRenderer,
+        attackerFort: FortState,
+        defenderFort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+        isPlayer: Boolean,
+    ) {
+        val animOffset = if (hints.reducedMotion) 0f else hints.animTime * 0.85f
+        for (i in attackerFort.slots.indices) {
+            val slot = attackerFort.slots[i]
+            if (!slot.isOperationalWeapon) continue
+            val isSelected = isPlayer && hints.selectedPlayerSlot == i
+            // Show all player weapon arcs clearly; show rival arcs softer to reduce clutter.
+            val color = when {
+                isSelected -> colArcPlayer
+                isPlayer -> colArcPlayerDim
+                else -> colArcRival
+            }
+            val dotR = if (isSelected) 3.8f else if (isPlayer) 3.1f else 2.4f
+            val targetIdx = slot.targetIndex
+            val tx: Float
+            val ty: Float
+            if (targetIdx == TargetIndices.CORE_REACTOR || targetIdx !in defenderFort.slots.indices) {
+                tx = defenderFort.core.centerX
+                ty = defenderFort.core.centerY
+            } else {
+                tx = defenderFort.slots[targetIdx].placement.centerX
+                ty = defenderFort.slots[targetIdx].placement.centerY
+            }
+            drawDottedArc(
+                shapes = shapes,
+                fromX = slot.placement.muzzleX + sx,
+                fromY = slot.placement.muzzleY + sy,
+                toX = tx + sx,
+                toY = ty + sy,
+                highArc = slot.moduleType == ModuleType.LIGHT_MORTAR,
+                color = color,
+                dotRadius = dotR,
+                animOffset = animOffset + i * 0.13f,
+            )
+        }
+    }
+
+    private fun drawDottedArc(
+        shapes: ShapeRenderer,
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        highArc: Boolean,
+        color: Color,
+        dotRadius: Float,
+        animOffset: Float,
+    ) {
+        computeArcSamples(fromX, fromY, toX, toY, highArc, arcXs, arcYs, ARC_DOT_COUNT, animOffset)
+        for (i in 0 until ARC_DOT_COUNT) {
+            val t = i.toFloat() / (ARC_DOT_COUNT - 1).toFloat()
+            val edgeFade = (minOf(t, 1f - t) * 4.5f).coerceIn(0.35f, 1f)
+            // Soft dark outline behind each bright dot so amber arcs stay crisp over sunlit sky.
+            tintTemp.set(colArcOutline.r, colArcOutline.g, colArcOutline.b, colArcOutline.a * edgeFade)
+            shapes.color = tintTemp
+            shapes.circle(arcXs[i], arcYs[i], dotRadius + 1.2f, 10)
+            tintTemp.set(color.r, color.g, color.b, color.a * edgeFade)
+            shapes.color = tintTemp
+            shapes.circle(arcXs[i], arcYs[i], dotRadius, 10)
+        }
+    }
+
+    private fun drawShieldDome(
+        shapes: ShapeRenderer,
+        fort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+    ) {
+        if (!fort.hasActiveShieldBarrier() || fort.shieldBarrierMaxHp <= 0f) return
+        val ratio = (fort.shieldBarrierHp / fort.shieldBarrierMaxHp).coerceIn(0.15f, 1f)
+        val pulse = if (hints.reducedMotion) 1f else 0.90f + 0.10f * sin(hints.animTime * 4.2f)
+        val fillCol = if (fort.side == Side.PLAYER) colShieldPlayerFill else colShieldRivalFill
+        val rimCol = if (fort.side == Side.PLAYER) colShieldPlayerRim else colShieldRivalRim
+        val shieldX = fort.shieldX + sx
+        val centerY = (Tuning.SHIELD_MIN_Y + Tuning.SHIELD_MAX_Y) * 0.5f + sy
+        val halfH = (Tuning.SHIELD_MAX_Y - Tuning.SHIELD_MIN_Y) * 0.48f
+        val facing = if (fort.side == Side.PLAYER) 1f else -1f
+
+        // Layered semi-transparent curved shield barrier energy wall
+        val segments = 14
+        tintTemp.set(fillCol.r, fillCol.g, fillCol.b, fillCol.a * (0.6f + 0.4f * ratio) * pulse)
+        shapes.color = tintTemp
+        for (s in 0 until segments) {
+            val a0 = -MathUtils.PI * 0.44f + (MathUtils.PI * 0.88f) * (s.toFloat() / segments)
+            val a1 = -MathUtils.PI * 0.44f + (MathUtils.PI * 0.88f) * ((s + 1).toFloat() / segments)
+            val x0 = shieldX + facing * cos(a0) * 14f
+            val y0 = centerY + sin(a0) * halfH
+            val x1 = shieldX + facing * cos(a1) * 14f
+            val y1 = centerY + sin(a1) * halfH
+            shapes.rectLine(x0 - facing * 5f, y0, x1 - facing * 5f, y1, 14f)
+        }
+
+        // Bright outer rim curve
+        tintTemp.set(rimCol.r, rimCol.g, rimCol.b, rimCol.a * (0.55f + 0.45f * ratio) * pulse)
+        shapes.color = tintTemp
+        for (s in 0 until segments) {
+            val a0 = -MathUtils.PI * 0.44f + (MathUtils.PI * 0.88f) * (s.toFloat() / segments)
+            val a1 = -MathUtils.PI * 0.44f + (MathUtils.PI * 0.88f) * ((s + 1).toFloat() / segments)
+            val x0 = shieldX + facing * cos(a0) * 14f
+            val y0 = centerY + sin(a0) * halfH
+            val x1 = shieldX + facing * cos(a1) * 14f
+            val y1 = centerY + sin(a1) * halfH
+            shapes.rectLine(x0, y0, x1, y1, 3.2f)
+        }
+    }
+
+    private fun drawRipplePool(shapes: ShapeRenderer, sx: Float, sy: Float) {
+        for (i in ripplePool.indices) {
+            val fx = ripplePool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            val baseCol = if (fx.side == Side.PLAYER) colShieldPlayerRim else colShieldRivalRim
+            val radius = (if (fx.broken) 16f + t * 58f else 10f + t * 32f)
+            val thickness = (if (fx.broken) 5.5f else 3.5f) * (1f - t * 0.7f)
+            tintTemp.set(baseCol.r, baseCol.g, baseCol.b, (1f - t) * 0.92f)
+            shapes.color = tintTemp
+            drawRing(shapes, fx.x + sx, fx.y + sy, radius, thickness, 16)
+        }
+    }
+
+    private fun drawMuzzlePool(shapes: ShapeRenderer, sx: Float, sy: Float) {
+        for (i in muzzlePool.indices) {
+            val fx = muzzlePool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            val alpha = 1f - t
+            val r = fx.radius * (0.7f + 0.55f * t)
+            tintTemp.set(colMuzzleOuter.r, colMuzzleOuter.g, colMuzzleOuter.b, colMuzzleOuter.a * alpha)
+            shapes.color = tintTemp
+            shapes.circle(fx.x + fx.dir * r * 0.28f + sx, fx.y + sy, r, 10)
+            tintTemp.set(colMuzzleCore.r, colMuzzleCore.g, colMuzzleCore.b, colMuzzleCore.a * alpha)
+            shapes.color = tintTemp
+            shapes.circle(fx.x + fx.dir * r * 0.15f + sx, fx.y + sy, r * 0.55f, 8)
+        }
+    }
+
+    private fun drawRepairPool(shapes: ShapeRenderer, sx: Float, sy: Float) {
+        for (i in repairPool.indices) {
+            val fx = repairPool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            tintTemp.set(colRepairGreen.r, colRepairGreen.g, colRepairGreen.b, (1f - t) * 0.95f)
+            shapes.color = tintTemp
+            val cx = fx.x + sx
+            val cy = fx.y + sy
+            shapes.rect(cx - 5f, cy - 1.6f, 10f, 3.2f)
+            shapes.rect(cx - 1.6f, cy - 5f, 3.2f, 10f)
+        }
+    }
+
+    private fun drawSalvoHoldHalos(
+        shapes: ShapeRenderer,
+        fort: FortState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+    ) {
+        if (fort.salvoSyncHoldTimer <= 0f) return
+        val pulse = if (hints.reducedMotion) 1f else 0.78f + 0.22f * sin(hints.animTime * 18f)
+        tintTemp.set(colSalvoHalo.r, colSalvoHalo.g, colSalvoHalo.b, colSalvoHalo.a * pulse)
+        shapes.color = tintTemp
+        for (i in fort.slots.indices) {
+            val slot = fort.slots[i]
+            if (!slot.holdingForSalvo) continue
+            val p = slot.placement
+            drawRing(shapes, p.centerX + sx, p.centerY + sy, 28f + 4f * pulse, 3.2f, 18)
+        }
+    }
+
+    private fun drawSelectionHighlights(
+        shapes: ShapeRenderer,
+        state: BastionMatchState,
+        hints: BastionRenderHints,
+        sx: Float,
+        sy: Float,
+    ) {
+        val sel = hints.selectedPlayerSlot
+        if (sel in state.playerFort.slots.indices) {
+            val p = state.playerFort.slots[sel].placement
+            shapes.color = colSelectFill
+            shapes.rect(p.x + sx, p.y + sy, p.width, p.height)
+            shapes.color = colSelectGlow
+            drawRectOutline(shapes, p.x - 1f + sx, p.y - 1f + sy, p.width + 2f, p.height + 2f, 2.8f)
+        }
+        val enemyHl = hints.highlightedEnemyTarget
+        if (enemyHl == TargetIndices.CORE_REACTOR) {
+            val c = state.rivalFort.core
+            shapes.color = colEnemyLock
+            drawRectOutline(shapes, c.x - 2f + sx, c.y - 2f + sy, c.width + 4f, c.height + 4f, 3.0f)
+        } else if (enemyHl in state.rivalFort.slots.indices) {
+            val p = state.rivalFort.slots[enemyHl].placement
+            shapes.color = colEnemyLock
+            drawRectOutline(shapes, p.x - 2f + sx, p.y - 2f + sy, p.width + 4f, p.height + 4f, 2.8f)
+        }
+    }
+
+    private fun drawFortBars(shapes: ShapeRenderer, fort: FortState, sx: Float, sy: Float) {
+        // Core Reactor HP bar aligned cleanly beneath Core (never clips waving faction pennant)
+        val c = fort.core
+        drawHpBar(shapes, c.x + 4f + sx, c.y - 8f + sy, c.width - 8f, 6.5f, c.hpRatio)
+
+        // Slot HP + build/reload bars
+        for (i in fort.slots.indices) {
+            val slot = fort.slots[i]
+            if (slot.state == SlotState.EMPTY || slot.state == SlotState.DESTROYED) continue
+            val p = slot.placement
+            val bx = p.x + 5f + sx
+            val bw = p.width - 10f
+            val by = p.y - 8f + sy
+            drawHpBar(shapes, bx, by, bw, 5f, slot.hpRatio)
+
+            if (slot.state == SlotState.BUILDING) {
+                drawProgressBar(shapes, bx, by + 6f, bw, 3.5f, slot.buildProgress, colBuildFill)
+            } else if (slot.upgrading) {
+                drawProgressBar(shapes, bx, by + 6f, bw, 3.5f, slot.upgradeProgress, colBuildFill)
+            } else if (slot.isOperationalWeapon) {
+                val reloadTotal = if (slot.moduleType == ModuleType.LIGHT_MORTAR) {
+                    Tuning.MORTAR_RELOAD_SECONDS
+                } else {
+                    Tuning.CANNON_RELOAD_SECONDS
+                }
+                val ratio = (1f - slot.reloadTimer / reloadTotal).coerceIn(0f, 1f)
+                drawProgressBar(shapes, bx, by + 6f, bw, 3f, ratio, colReloadFill)
+            }
+        }
+    }
+
+    private fun drawHpBar(
+        shapes: ShapeRenderer,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        ratio: Float,
+    ) {
+        shapes.color = colHpBg
+        shapes.rect(x - 1f, y - 1f, w + 2f, h + 2f)
+        shapes.color = when {
+            ratio > 0.55f -> colHpGreen
+            ratio > 0.25f -> colHpAmber
+            else -> colHpRed
+        }
+        shapes.rect(x, y, w * ratio.coerceIn(0f, 1f), h)
+    }
+
+    private fun drawProgressBar(
+        shapes: ShapeRenderer,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        ratio: Float,
+        fill: Color,
+    ) {
+        shapes.color = colHpBg
+        shapes.rect(x, y, w, h)
+        shapes.color = fill
+        shapes.rect(x, y, w * ratio.coerceIn(0f, 1f), h)
+    }
+
+    private fun drawRectOutline(
+        shapes: ShapeRenderer,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        thickness: Float,
+    ) {
+        shapes.rect(x, y, w, thickness)
+        shapes.rect(x, y + h - thickness, w, thickness)
+        shapes.rect(x, y, thickness, h)
+        shapes.rect(x + w - thickness, y, thickness, h)
+    }
+
+    private fun drawRing(
+        shapes: ShapeRenderer,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        thickness: Float,
+        segments: Int,
+    ) {
+        val step = MathUtils.PI2 / segments.toFloat()
+        var a0 = 0f
+        var x0 = cx + cos(a0) * radius
+        var y0 = cy + sin(a0) * radius
+        for (i in 1..segments) {
+            val a1 = i * step
+            val x1 = cx + cos(a1) * radius
+            val y1 = cy + sin(a1) * radius
+            shapes.rectLine(x0, y0, x1, y1, thickness)
+            x0 = x1
+            y0 = y1
+        }
+    }
+
+    /**
+     * Zero-allocation mirror of `BastionBallistics.solveArc` + dotted arc sampler.
+     */
+    private fun computeArcSamples(
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        highArc: Boolean,
+        outX: FloatArray,
+        outY: FloatArray,
+        count: Int,
+        animOffset: Float,
+    ) {
+        val dx = toX - fromX
+        val dy = toY - fromY
+        val absDx = abs(dx).coerceAtLeast(1f)
+        val spanRatio = (absDx / Tuning.REFERENCE_VALLEY_SPAN).coerceIn(0.4f, 1.8f)
+
+        var flightTime = if (highArc) {
+            (Tuning.MORTAR_FLIGHT_SECONDS * spanRatio.toDouble().pow(0.35).toFloat())
+                .coerceIn(Tuning.MORTAR_MIN_FLIGHT_SECONDS, Tuning.MORTAR_MAX_FLIGHT_SECONDS)
+        } else {
+            (Tuning.CANNON_FLIGHT_SECONDS * spanRatio.toDouble().pow(0.65).toFloat())
+                .coerceIn(Tuning.CANNON_MIN_FLIGHT_SECONDS, Tuning.CANNON_MAX_FLIGHT_SECONDS)
+        }
+        val g = Tuning.GRAVITY
+        var vy = dy / flightTime + 0.5f * g * flightTime
+        if (highArc && vy > 0f) {
+            val apex = fromY + (vy * vy) / (2f * g)
+            if (apex > MAX_MORTAR_APEX_Y) {
+                val allowedRise = (MAX_MORTAR_APEX_Y - fromY).coerceAtLeast(48f)
+                val maxVy = sqrt(2f * g * allowedRise)
+                val disc = (maxVy * maxVy - 2f * g * dy).coerceAtLeast(0f)
+                flightTime = ((maxVy + sqrt(disc)) / g).coerceIn(1.75f, flightTime)
+                vy = dy / flightTime + 0.5f * g * flightTime
+            }
+        }
+        val vx = dx / flightTime
+        val fracShift = animOffset - animOffset.toInt().toFloat()
+        for (i in 0 until count) {
+            val u = ((i.toFloat() + fracShift) / count.toFloat()).coerceIn(0f, 1f)
+            val t = flightTime * u
+            outX[i] = fromX + vx * t
+            outY[i] = fromY + vy * t - 0.5f * g * t * t
+        }
+    }
+
+    private fun spawnFlak(x: Float, y: Float, size: Float) {
+        val fx = nextSlot(flakPool)
+        fx.active = true
+        fx.x = x
+        fx.y = y
+        fx.size = size
+        fx.age = 0f
+        fx.duration = 0.42f
+    }
+
+    private fun spawnRivet(x: Float, y: Float, size: Float, duration: Float) {
+        val fx = nextSlot(rivetPool)
+        fx.active = true
+        fx.x = x
+        fx.y = y
+        fx.size = size
+        fx.age = 0f
+        fx.duration = duration
+    }
+
+    private fun spawnMuzzle(x: Float, y: Float, dir: Float, radius: Float, duration: Float) {
+        val fx = nextSlot(muzzlePool)
+        fx.active = true
+        fx.x = x
+        fx.y = y
+        fx.dir = dir
+        fx.radius = radius
+        fx.age = 0f
+        fx.duration = duration
+    }
+
+    private fun spawnRipple(side: Side, x: Float, y: Float, broken: Boolean) {
+        val fx = nextSlot(ripplePool)
+        fx.active = true
+        fx.side = side
+        fx.x = x
+        fx.y = y
+        fx.broken = broken
+        fx.age = 0f
+        fx.duration = if (broken) 0.48f else 0.28f
+    }
+
+    private fun spawnRepair(x: Float, y: Float) {
+        val fx = nextSlot(repairPool)
+        fx.active = true
+        fx.x = x
+        fx.y = y
+        fx.age = 0f
+        fx.duration = 0.55f
+    }
+
+    private fun <T : PooledFx> nextSlot(pool: Array<T>): T {
+        var oldest = pool[0]
+        for (i in pool.indices) {
+            val candidate = pool[i]
+            if (!candidate.active) return candidate
+            if (candidate.age > oldest.age) oldest = candidate
+        }
+        return oldest
+    }
+
+    private fun enableAlphaBlend() {
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+    }
+
+    private fun rgb(hex: Int): Color = Color(
+        ((hex shr 16) and 0xFF) / 255f,
+        ((hex shr 8) and 0xFF) / 255f,
+        (hex and 0xFF) / 255f,
+        1f,
+    )
+
+    private sealed class PooledFx {
+        var active: Boolean = false
+        var x: Float = 0f
+        var y: Float = 0f
+        var age: Float = 0f
+        var duration: Float = 0.4f
+    }
+
+    private class PuffFx : PooledFx() {
+        var size: Float = 48f
+    }
+
+    private class StripFx : PooledFx() {
+        var size: Float = 56f
+    }
+
+    private class MuzzleFx : PooledFx() {
+        var dir: Float = 1f
+        var radius: Float = 16f
+    }
+
+    private class RippleFx : PooledFx() {
+        var side: Side = Side.PLAYER
+        var broken: Boolean = false
+    }
+
+    private class SparkFx : PooledFx()
+
+    companion object {
+        private const val MAX_FLAK_FX = 16
+        private const val MAX_RIVET_FX = 24
+        private const val MAX_MUZZLE_FX = 16
+        private const val MAX_RIPPLE_FX = 12
+        private const val MAX_REPAIR_FX = 16
+        private const val ARC_DOT_COUNT = 16
+        private const val MAX_MORTAR_APEX_Y = 472f
+    }
+}
