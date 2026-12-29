@@ -1,0 +1,21 @@
+Race a rival commander across a sunlit tabletop valley to build, shield, repair, and coordinate modular brass artillery bays in real time. Shatter the enemy Core Reactor in snappy 2.5 to 4.5 minute battles with Active Tactical Pause and zero fiddly angle or power sliders.
+
+Inspired by classic counter-battery fort duels and crafted as a crisp 16-bit tabletop toy-box diorama, Bastion Salvo pits Cobalt Blue timber-and-brass bunkers against Coral Red rivals with puffball flak rings, popping rivets, and high-contrast slate-navy HUD pills.
+
+KEY FEATURES
+- 18-Level Campaign Across 3 Chapters: Progress through Sunlit Meadow (progressive tool unlocks), Windy Ridge (wind-curved mortar arcs vs wind-immune cannons), and Brass Foundry (early Overdrive and fortified rival forts) to earn up to 54 stars.
+- Skirmish Mode Open Anytime: Challenge 6 fair, non-cheating AI rival commanders (Cadet, Shell Rusher, Iron Turtle, Flak Ace, Eco Baron, and Grand Marshal) under identical resource and reload rules.
+- 6 Buildable Modules & Tier-2 Upgrades: Equip your 6-slot terraced bunker with Light Mortars, Direct Cannons, Flak Turrets, Shield Domes, Repair Bays, and Supply Dynamos around your Core Reactor.
+- Artillery Rock-Paper-Scissors: Mortars arc over shields but fall to flak; flat cannons slip past flak but hit shields. Redirect live target locks with a single tap or drag.
+- Active Tactical Pause & Abilities: Switch between Pause, 1x, and 2x speed to plan builds and target locks mid-barrage, then unleash Salvo Sync volleys or Emergency Patch repairs.
+- Overdrive Escalation: At 2:30 (or earlier in Brass Foundry stages), income surges and shield attrition accelerates to force decisive, fast-paced finishes.
+
+CONTROLS & ACCESSIBILITY
+- Fixed landscape valley view with zero camera pan/zoom and zero manual aiming sliders.
+- Large touch targets, clear 3-tier icons, haptic feedback toggle, and system Reduced Motion support.
+- Auto-pauses cleanly when backgrounded and saves campaign progress locally on your device.
+
+100% OFFLINE & AD-FREE
+Zero ads, zero accounts, zero tracking, and zero internet permission required. Everything stays privately on your device.
+
+Source code & feedback: https://github.com/guyguy2/BastionSalvo

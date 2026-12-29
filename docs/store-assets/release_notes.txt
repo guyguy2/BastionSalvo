@@ -1,0 +1,6 @@
+Initial release of Bastion Salvo!
+- 18 handcrafted campaign levels across 3 chapters (Sunlit Meadow, Windy Ridge, Brass Foundry) with up to 54 stars
+- Skirmish mode with 6 fair AI rival commanders open anytime
+- 6 buildable fort modules, Tier-2 upgrades, Active Tactical Pause (Pause / 1x / 2x), Salvo Sync, and Emergency Patch
+- Stylized 16-bit toy-box brass diorama with reduced motion support, haptics, and local save progress
+- 100% offline, zero ads, zero tracking
