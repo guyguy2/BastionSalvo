@@ -89,7 +89,7 @@ class StartupSplashController(
 
     fun step(rawDt: Float, reducedMotion: Boolean = false) {
         lastReducedMotion = reducedMotion
-        if (!isActive) return
+        if (!isActive || !rawDt.isFinite() || rawDt <= 0f) return
         val dt = rawDt.coerceIn(0f, MAX_STEP_DT)
         elapsed += dt
     }

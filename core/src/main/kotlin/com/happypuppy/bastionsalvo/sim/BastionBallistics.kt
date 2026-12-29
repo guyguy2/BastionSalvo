@@ -28,6 +28,29 @@ object BastionBallistics {
         val apexY: Float,
     )
 
+    class MutableLaunchSolution {
+        var vx: Float = 0f
+        var vy: Float = 0f
+        var flightTime: Float = 0f
+        var launchSpeed: Float = 0f
+        var apexY: Float = 0f
+    }
+
+    enum class StepResultKind {
+        IN_FLIGHT,
+        SHIELD_BLOCKED,
+        FLAK_INTERCEPTED,
+        IMPACT,
+        OUT_OF_BOUNDS,
+    }
+
+    class MutableStepResult {
+        var kind: StepResultKind = StepResultKind.IN_FLIGHT
+        var x: Float = 0f
+        var y: Float = 0f
+        var slotOrTargetIndex: Int = -1
+    }
+
     sealed class StepOutcome {
         data object InFlight : StepOutcome()
         data class ShieldBlocked(val x: Float, val y: Float) : StepOutcome()
@@ -37,18 +60,16 @@ object BastionBallistics {
     }
 
     /**
-     * Analytically solves the exact initial launch velocity `(vx, vy)` so a projectile under constant
-     * downward gravity `Tuning.GRAVITY` launched from `(fromX, fromY)` lands precisely at `(toX, toY)`.
-     *
-     * @param highArc `true` for slow plunging Mortar lob; `false` for fast flat Direct Cannon shot.
+     * Zero-allocation variant of [solveArc] writing directly into [out].
      */
-    fun solveArc(
+    fun solveArcInto(
         fromX: Float,
         fromY: Float,
         toX: Float,
         toY: Float,
         highArc: Boolean,
-    ): LaunchSolution {
+        out: MutableLaunchSolution,
+    ) {
         val dx = toX - fromX
         val dy = toY - fromY
         val absDx = abs(dx).coerceAtLeast(1f)
@@ -71,7 +92,6 @@ object BastionBallistics {
             if (apex > MAX_MORTAR_APEX_Y) {
                 val allowedRise = (MAX_MORTAR_APEX_Y - fromY).coerceAtLeast(48f)
                 val maxVy = sqrt(2f * g * allowedRise)
-                // Solve 0.5 * g * T^2 - maxVy * T + dy = 0 for the positive descending root.
                 val disc = (maxVy * maxVy - 2f * g * dy).coerceAtLeast(0f)
                 val clampedT = ((maxVy + sqrt(disc)) / g).coerceIn(1.75f, flightTime)
                 flightTime = clampedT
@@ -80,15 +100,34 @@ object BastionBallistics {
         }
 
         val vx = dx / flightTime
-        val launchSpeed = sqrt(vx * vx + vy * vy)
-        val apexY = if (vy > 0f) fromY + (vy * vy) / (2f * g) else maxOf(fromY, toY)
+        out.vx = vx
+        out.vy = vy
+        out.flightTime = flightTime
+        out.launchSpeed = sqrt(vx * vx + vy * vy)
+        out.apexY = if (vy > 0f) fromY + (vy * vy) / (2f * g) else maxOf(fromY, toY)
+    }
 
+    /**
+     * Analytically solves the exact initial launch velocity `(vx, vy)` so a projectile under constant
+     * downward gravity `Tuning.GRAVITY` launched from `(fromX, fromY)` lands precisely at `(toX, toY)`.
+     *
+     * @param highArc `true` for slow plunging Mortar lob; `false` for fast flat Direct Cannon shot.
+     */
+    fun solveArc(
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        highArc: Boolean,
+    ): LaunchSolution {
+        val scratch = MutableLaunchSolution()
+        solveArcInto(fromX, fromY, toX, toY, highArc, scratch)
         return LaunchSolution(
-            vx = vx,
-            vy = vy,
-            flightTime = flightTime,
-            launchSpeed = launchSpeed,
-            apexY = apexY,
+            vx = scratch.vx,
+            vy = scratch.vy,
+            flightTime = scratch.flightTime,
+            launchSpeed = scratch.launchSpeed,
+            apexY = scratch.apexY,
         )
     }
 
@@ -126,16 +165,22 @@ object BastionBallistics {
     }
 
     /**
-     * Advances a single projectile by `dt` split into `SUBSTEPS` (240 Hz at 60 Hz sim tick)
-     * using exact midpoint gravity integration so shells never tunnel through shields or bays.
+     * Zero-allocation variant of [stepProjectile] writing directly into [out].
      */
-    fun stepProjectile(
+    fun stepProjectileInto(
         proj: ProjectileState,
         dt: Float,
         defenderFort: FortState,
-        overdriveActive: Boolean = false,
-    ): StepOutcome {
-        if (!proj.active) return StepOutcome.OutOfBounds(proj.x, proj.y)
+        overdriveActive: Boolean,
+        out: MutableStepResult,
+    ) {
+        if (!proj.active) {
+            out.kind = StepResultKind.OUT_OF_BOUNDS
+            out.x = proj.x
+            out.y = proj.y
+            out.slotOrTargetIndex = -1
+            return
+        }
 
         val subDt = dt / SUBSTEPS.toFloat()
         val g = Tuning.GRAVITY
@@ -169,7 +214,11 @@ object BastionBallistics {
                         proj.x = shieldX
                         proj.y = hitY
                         proj.active = false
-                        return StepOutcome.ShieldBlocked(shieldX, hitY)
+                        out.kind = StepResultKind.SHIELD_BLOCKED
+                        out.x = shieldX
+                        out.y = hitY
+                        out.slotOrTargetIndex = -1
+                        return
                     }
                 }
             }
@@ -189,7 +238,11 @@ object BastionBallistics {
                         readyFlak.flakCooldown = effectiveCooldown
                         readyFlak.recoilTimer = 0.22f
                         proj.active = false
-                        return StepOutcome.FlakIntercepted(proj.x, proj.y, readyFlak.index)
+                        out.kind = StepResultKind.FLAK_INTERCEPTED
+                        out.x = proj.x
+                        out.y = proj.y
+                        out.slotOrTargetIndex = readyFlak.index
+                        return
                     }
                 }
             }
@@ -202,21 +255,52 @@ object BastionBallistics {
                 proj.x = proj.targetX
                 proj.y = proj.targetY
                 proj.active = false
-                return StepOutcome.Impact(proj.x, proj.y, proj.targetIndex)
+                out.kind = StepResultKind.IMPACT
+                out.x = proj.x
+                out.y = proj.y
+                out.slotOrTargetIndex = proj.targetIndex
+                return
             }
 
             // 4. Out-of-bounds safety check.
             if (proj.x < -120f || proj.x > Tuning.VIRTUAL_WIDTH + 120f || proj.y < -80f) {
                 proj.active = false
-                return StepOutcome.OutOfBounds(proj.x, proj.y)
+                out.kind = StepResultKind.OUT_OF_BOUNDS
+                out.x = proj.x
+                out.y = proj.y
+                out.slotOrTargetIndex = -1
+                return
             }
         }
 
-        return StepOutcome.InFlight
+        out.kind = StepResultKind.IN_FLIGHT
+    }
+
+    /**
+     * Advances a single projectile by `dt` split into `SUBSTEPS` (240 Hz at 60 Hz sim tick)
+     * using exact midpoint gravity integration so shells never tunnel through shields or bays.
+     */
+    fun stepProjectile(
+        proj: ProjectileState,
+        dt: Float,
+        defenderFort: FortState,
+        overdriveActive: Boolean = false,
+    ): StepOutcome {
+        val scratch = MutableStepResult()
+        stepProjectileInto(proj, dt, defenderFort, overdriveActive, scratch)
+        return when (scratch.kind) {
+            StepResultKind.IN_FLIGHT -> StepOutcome.InFlight
+            StepResultKind.SHIELD_BLOCKED -> StepOutcome.ShieldBlocked(scratch.x, scratch.y)
+            StepResultKind.FLAK_INTERCEPTED -> StepOutcome.FlakIntercepted(scratch.x, scratch.y, scratch.slotOrTargetIndex)
+            StepResultKind.IMPACT -> StepOutcome.Impact(scratch.x, scratch.y, scratch.slotOrTargetIndex)
+            StepResultKind.OUT_OF_BOUNDS -> StepOutcome.OutOfBounds(scratch.x, scratch.y)
+        }
     }
 
     private fun findReadyFlakTurret(defenderFort: FortState): FortSlot? {
-        for (slot in defenderFort.slots) {
+        val slots = defenderFort.slots
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.isReady && slot.moduleType == ModuleType.FLAK_TURRET && slot.flakCooldown <= 0f) {
                 return slot
             }

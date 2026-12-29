@@ -24,7 +24,11 @@ class AndroidHapticDriver(context: Context) : HapticDriver {
             HapticKind.CANNON_FIRE -> VibrationEffect.createOneShot(24L, 125)
             HapticKind.FLAK_INTERCEPT -> VibrationEffect.createOneShot(12L, 80)
             HapticKind.SALVO_SYNC -> VibrationEffect.createOneShot(46L, 210)
-            HapticKind.MATCH_OVER -> VibrationEffect.createWaveform(longArrayOf(0, 35, 50, 55), -1)
+            HapticKind.MATCH_OVER -> VibrationEffect.createWaveform(
+                longArrayOf(0, 35, 50, 55),
+                intArrayOf(0, 140, 0, 210),
+                -1,
+            )
         }
         try {
             vib.vibrate(effect)

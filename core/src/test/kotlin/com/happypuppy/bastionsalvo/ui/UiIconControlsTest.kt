@@ -121,75 +121,95 @@ class UiIconControlsTest {
 
     @Test
     fun allModalsAndPopoverMeetTouchFloorsGapsAndNonOverlap() {
-        val title = BastionUiLayout.title(960f, 540f)
-        assertNonOverlappingWithGaps(
-            listOf(title.topMute, title.topHelp, title.topSettings, title.topAbout),
-            "title top icons",
+        val viewports = listOf(
+            floatArrayOf(960f, 540f, 0f, 0f, 0f, 0f),
+            floatArrayOf(1120f, 540f, 16f, 18f, 48f, 48f),
         )
-        assertNonOverlappingWithGaps(listOf(title.playBtn, title.skirmishBtn), "title CTAs")
+        for (vp in viewports) {
+            val w = vp[0]
+            val h = vp[1]
+            val sTop = vp[2]
+            val sBot = vp[3]
+            val sLeft = vp[4]
+            val sRight = vp[5]
 
-        val rivals = BastionUiLayout.rivalSelect(960f, 540f)
-        assertTouchFloor(rivals.backBtn, "rival back")
-        assertTouchFloor(rivals.closeX, "rival close")
-        assertTouchFloor(rivals.fightBtn, "rival fight")
-        assertEquals(6, rivals.rivalCards.size)
-        for (i in rivals.rivalCards.indices) {
-            assertTouchFloor(rivals.rivalCards[i], "rival card $i", minW = 64f, minH = 64f)
-            for (j in i + 1 until rivals.rivalCards.size) {
-                assertFalse("rival cards $i and $j overlap", rivals.rivalCards[i].overlaps(rivals.rivalCards[j]))
-            }
+            val title = BastionUiLayout.title(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(
+                listOf(title.topMute, title.topHelp, title.topSettings, title.topAbout),
+                "title top icons ${w}x${h}",
+            )
+            assertNonOverlappingWithGaps(listOf(title.playBtn, title.skirmishBtn), "title CTAs ${w}x${h}")
+
+            val rivals = BastionUiLayout.rivalSelect(w, h, sTop, sBot, sLeft, sRight)
+            assertTouchFloor(rivals.backBtn, "rival back")
+            assertTouchFloor(rivals.closeX, "rival close")
+            assertTouchFloor(rivals.fightBtn, "rival fight")
+            assertEquals(6, rivals.rivalCards.size)
+            assertNonOverlappingWithGaps(rivals.rivalCards, "rival cards ${w}x${h}")
+            assertTrue("rival back clears title", rivals.backBtn.x + rivals.backBtn.w < rivals.card.centerX - 100f)
+            assertTrue("rival close clears title", rivals.card.centerX + 100f < rivals.closeX.x)
+
+            val pause = BastionUiLayout.pause(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(
+                listOf(pause.resume, pause.retry, pause.settings, pause.help, pause.mainMenu),
+                "pause buttons ${w}x${h}",
+            )
+
+            val matchOver = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(
+                listOf(matchOver.mainMenu, matchOver.retry, matchOver.nextRival),
+                "matchOver buttons ${w}x${h}",
+            )
+
+            val settings = BastionUiLayout.settings(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(
+                listOf(
+                    settings.closeX, settings.sfx, settings.music, settings.haptics,
+                    settings.reducedMotion, settings.targetArcs, settings.defaultSpeed,
+                    settings.resetProgress, settings.done,
+                ),
+                "settings controls ${w}x${h}",
+            )
+            assertTrue("settings closeX clears title", settings.card.centerX + 70f < settings.closeX.x)
+
+            val about = BastionUiLayout.about(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(
+                listOf(about.closeX, about.rate, about.privacy, about.done),
+                "about controls ${w}x${h}",
+            )
+            val logoBox = HitRect(about.card.centerX - 64f, about.logoBottomY, 128f, about.logoH)
+            assertFalse("about closeX must not overlap logo", about.closeX.overlaps(logoBox))
+            assertTrue("about logo must stay inside card", about.logoBottomY + about.logoH <= about.card.y + about.card.h)
+
+            val help = BastionUiLayout.help(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(listOf(help.closeX, help.done) + help.rows, "help controls ${w}x${h}")
+
+            val confirm = BastionUiLayout.confirm(w, h, sTop, sBot, sLeft, sRight)
+            assertNonOverlappingWithGaps(listOf(confirm.cancel, confirm.confirm), "confirm buttons ${w}x${h}")
+
+            val weaponPop = BastionUiLayout.slotActionPopover(
+                anchorSlotCenterX = 146f, anchorSlotTopY = 200f, isWeapon = true,
+                worldW = w, worldH = h, safeTop = sTop, safeBottom = sBot, safeLeft = sLeft, safeRight = sRight,
+            )
+            assertNonOverlappingWithGaps(
+                listOfNotNull(
+                    weaponPop.closeX, weaponPop.upgradeBtn, weaponPop.repairPriorityBtn,
+                    weaponPop.targetBtn, weaponPop.scrapBtn,
+                ),
+                "weapon popover ${w}x${h}",
+            )
+
+            val supportPop = BastionUiLayout.slotActionPopover(
+                anchorSlotCenterX = 146f, anchorSlotTopY = 200f, isWeapon = false,
+                worldW = w, worldH = h, safeTop = sTop, safeBottom = sBot, safeLeft = sLeft, safeRight = sRight,
+            )
+            assertNonOverlappingWithGaps(
+                listOf(
+                    supportPop.closeX, supportPop.upgradeBtn, supportPop.repairPriorityBtn, supportPop.scrapBtn,
+                ),
+                "support popover ${w}x${h}",
+            )
         }
-        assertTrue("rival back clears title", rivals.backBtn.x + rivals.backBtn.w < rivals.card.centerX - 100f)
-        assertTrue("rival close clears title", rivals.card.centerX + 100f < rivals.closeX.x)
-
-        val pause = BastionUiLayout.pause(960f, 540f)
-        assertNonOverlappingWithGaps(
-            listOf(pause.resume, pause.retry, pause.settings, pause.help, pause.mainMenu),
-            "pause buttons",
-        )
-
-        val matchOver = BastionUiLayout.matchOver(960f, 540f)
-        assertNonOverlappingWithGaps(
-            listOf(matchOver.mainMenu, matchOver.retry, matchOver.nextRival),
-            "matchOver buttons",
-        )
-
-        val settings = BastionUiLayout.settings(960f, 540f)
-        assertNonOverlappingWithGaps(
-            listOf(
-                settings.closeX, settings.sfx, settings.music, settings.haptics,
-                settings.reducedMotion, settings.targetArcs, settings.defaultSpeed,
-                settings.resetProgress, settings.done,
-            ),
-            "settings controls",
-        )
-        assertTrue("settings closeX clears title", settings.card.centerX + 70f < settings.closeX.x)
-
-        val about = BastionUiLayout.about(960f, 540f)
-        assertNonOverlappingWithGaps(
-            listOf(about.closeX, about.rate, about.privacy, about.done),
-            "about controls",
-        )
-        val logoBox = HitRect(about.card.centerX - 64f, about.logoBottomY, 128f, about.logoH)
-        assertFalse("about closeX must not overlap logo", about.closeX.overlaps(logoBox))
-
-        val help = BastionUiLayout.help(960f, 540f)
-        assertNonOverlappingWithGaps(listOf(help.closeX, help.done) + help.rows, "help controls")
-
-        val confirm = BastionUiLayout.confirm(960f, 540f)
-        assertNonOverlappingWithGaps(listOf(confirm.cancel, confirm.confirm), "confirm buttons")
-
-        val weaponPop = BastionUiLayout.slotActionPopover(
-            anchorSlotCenterX = 146f, anchorSlotTopY = 200f, isWeapon = true,
-            worldW = 960f, worldH = 540f,
-        )
-        assertNonOverlappingWithGaps(
-            listOfNotNull(
-                weaponPop.closeX, weaponPop.upgradeBtn, weaponPop.repairPriorityBtn,
-                weaponPop.targetBtn, weaponPop.scrapBtn,
-            ),
-            "weapon popover",
-        )
     }
 
     @Test
@@ -285,10 +305,20 @@ class UiIconControlsTest {
     }
 
     private fun assertNonOverlappingWithGaps(rects: List<HitRect>, groupName: String) {
+        val minGap = BastionUiControls.MIN_CONTROL_GAP - 0.05f
         for (i in rects.indices) {
             assertTouchFloor(rects[i], "$groupName[$i]")
             for (j in i + 1 until rects.size) {
-                assertFalse("$groupName[$i] overlaps $groupName[$j]", rects[i].overlaps(rects[j]))
+                val a = rects[i]
+                val b = rects[j]
+                assertFalse("$groupName[$i] overlaps $groupName[$j]", a.overlaps(b))
+                val dx = maxOf(0f, maxOf(a.x - (b.x + b.w), b.x - (a.x + a.w)))
+                val dy = maxOf(0f, maxOf(a.y - (b.y + b.h), b.y - (a.y + a.h)))
+                val separation = maxOf(dx, dy)
+                assertTrue(
+                    "$groupName[$i] and [$j] gap ($separation) < ${BastionUiControls.MIN_CONTROL_GAP}",
+                    separation >= minGap,
+                )
             }
         }
     }

@@ -99,23 +99,34 @@ class BastionWorldRenderer(
     private val colRepairGreen = Color(0.24f, 0.90f, 0.52f, 0.95f)
     private val colMuzzleCore = Color(1.0f, 0.96f, 0.70f, 0.95f)
     private val colMuzzleOuter = Color(1.0f, 0.58f, 0.16f, 0.82f)
+    private val colFlakFlashRing = Color(1.0f, 0.96f, 0.82f, 0.95f)
+    private val colFlakFlashCore = Color(1.0f, 0.84f, 0.32f, 0.85f)
+    private val colSmokeCloud = Color(0.95f, 0.96f, 0.98f, 0.82f)
+    private val colSmokeShadow = Color(0.75f, 0.79f, 0.84f, 0.65f)
     private val colOverdriveTint = Color(1.0f, 0.55f, 0.14f, 0.16f)
 
     // Pre-allocated VFX pools (zero allocations in render()).
     private val flakPool = Array(MAX_FLAK_FX) { PuffFx() }
+    private val flakRingPool = Array(MAX_FLAK_FX) { FlakRingFx() }
     private val rivetPool = Array(MAX_RIVET_FX) { StripFx() }
+    private val rivetParticlePool = Array(MAX_RIVET_PARTICLES) { RivetParticle() }
+    private val smokeParticlePool = Array(MAX_SMOKE_PARTICLES) { SmokeParticle() }
     private val muzzlePool = Array(MAX_MUZZLE_FX) { MuzzleFx() }
     private val ripplePool = Array(MAX_RIPPLE_FX) { RippleFx() }
     private val repairPool = Array(MAX_REPAIR_FX) { SparkFx() }
     private val arcXs = FloatArray(ARC_DOT_COUNT)
     private val arcYs = FloatArray(ARC_DOT_COUNT)
+    private var fxSeed: Int = 1337
 
     // Pre-allocated unit region wrapper for flipped/unflipped draws without allocating.
     private val tmpRegion = TextureRegion()
 
     fun resetEffects() {
         for (i in flakPool.indices) flakPool[i].active = false
+        for (i in flakRingPool.indices) flakRingPool[i].active = false
         for (i in rivetPool.indices) rivetPool[i].active = false
+        for (i in rivetParticlePool.indices) rivetParticlePool[i].active = false
+        for (i in smokeParticlePool.indices) smokeParticlePool[i].active = false
         for (i in muzzlePool.indices) muzzlePool[i].active = false
         for (i in ripplePool.indices) ripplePool[i].active = false
         for (i in repairPool.indices) repairPool[i].active = false
@@ -124,28 +135,53 @@ class BastionWorldRenderer(
     /**
      * Ingests visual effect events drained from `BastionEngine` into fixed-size object pools.
      */
-    fun ingestVfxEvents(events: List<VfxEvent>) {
+    fun ingestVfxEvents(events: List<VfxEvent>, reducedMotion: Boolean = false) {
         val count = events.size
         for (i in 0 until count) {
             when (val ev = events[i]) {
-                is VfxEvent.FlakPuffball -> spawnFlak(ev.x, ev.y, ev.radius * 1.45f)
+                is VfxEvent.FlakPuffball -> {
+                    spawnFlak(ev.x, ev.y, ev.radius * 1.45f)
+                    spawnFlakRing(ev.x, ev.y, ev.radius * 1.25f)
+                    if (!reducedMotion) {
+                        spawnSmokeBurst(ev.x, ev.y, count = 3, baseRadius = 11f, spreadSpeed = 48f)
+                    }
+                }
                 is VfxEvent.ShellImpact -> {
-                    spawnRivet(ev.x, ev.y, if (ev.kind == ProjectileKind.MORTAR) 62f else 48f, 0.42f)
-                    spawnMuzzle(ev.x, ev.y, 1f, ev.radius * 0.85f, 0.16f)
+                    val isMortar = ev.kind == ProjectileKind.MORTAR
+                    spawnRivet(ev.x, ev.y, if (isMortar) 62f else 48f, 0.42f)
+                    spawnMuzzle(ev.x, ev.y, 0f, ev.radius * 0.85f, 0.16f, angledUp = true)
+                    if (!reducedMotion) {
+                        spawnRivetBurst(ev.x, ev.y, count = if (isMortar) 6 else 4, speedScale = 1.0f)
+                        spawnSmokeBurst(ev.x, ev.y, count = if (isMortar) 4 else 2, baseRadius = if (isMortar) 13f else 9f, spreadSpeed = 42f)
+                    }
                 }
                 is VfxEvent.RivetBurst -> {
                     val size = if (ev.isCore) 108f else 78f
                     spawnRivet(ev.x, ev.y, size, if (ev.isCore) 0.65f else 0.50f)
                     spawnFlak(ev.x, ev.y, if (ev.isCore) 76f else 52f)
+                    spawnFlakRing(ev.x, ev.y, if (ev.isCore) 72f else 48f)
+                    if (!reducedMotion) {
+                        spawnRivetBurst(ev.x, ev.y, count = if (ev.isCore) 14 else 9, speedScale = if (ev.isCore) 1.45f else 1.15f)
+                        spawnSmokeBurst(ev.x, ev.y, count = if (ev.isCore) 7 else 5, baseRadius = if (ev.isCore) 18f else 14f, spreadSpeed = 58f)
+                    }
                 }
                 is VfxEvent.MuzzleFlash -> {
                     val dir = if (ev.side == Side.PLAYER) 1f else -1f
-                    val r = if (ev.kind == ProjectileKind.MORTAR) 18f else 15f
-                    spawnMuzzle(ev.x, ev.y, dir, r, 0.14f)
+                    val isMortar = ev.kind == ProjectileKind.MORTAR
+                    val r = if (isMortar) 19f else 16f
+                    spawnMuzzle(ev.x, ev.y, dir, r, 0.15f, angledUp = isMortar)
+                    if (!reducedMotion) {
+                        spawnSmokeBurst(ev.x + dir * 6f, ev.y + if (isMortar) 6f else 0f, count = 2, baseRadius = 7f, spreadSpeed = 26f)
+                    }
                 }
                 is VfxEvent.ShieldRipple -> spawnRipple(ev.side, ev.x, ev.y, ev.broken)
                 is VfxEvent.RepairSpark -> spawnRepair(ev.x, ev.y)
-                is VfxEvent.BuildComplete -> spawnRivet(ev.x, ev.y, if (ev.upgraded) 66f else 52f, 0.38f)
+                is VfxEvent.BuildComplete -> {
+                    spawnRivet(ev.x, ev.y, if (ev.upgraded) 66f else 52f, 0.38f)
+                    if (!reducedMotion) {
+                        spawnRivetBurst(ev.x, ev.y, count = if (ev.upgraded) 6 else 4, speedScale = 0.75f)
+                    }
+                }
                 is VfxEvent.SalvoCharge,
                 is VfxEvent.SalvoVolley,
                 is VfxEvent.OverdrivePulse,
@@ -166,11 +202,44 @@ class BastionWorldRenderer(
                 if (fx.age >= fx.duration) fx.active = false
             }
         }
+        for (i in flakRingPool.indices) {
+            val fx = flakRingPool[i]
+            if (fx.active) {
+                fx.age += step
+                if (fx.age >= fx.duration) fx.active = false
+            }
+        }
         for (i in rivetPool.indices) {
             val fx = rivetPool[i]
             if (fx.active) {
                 fx.age += step
                 if (fx.age >= fx.duration) fx.active = false
+            }
+        }
+        for (i in rivetParticlePool.indices) {
+            val p = rivetParticlePool[i]
+            if (p.active) {
+                p.age += step
+                if (!reducedMotion) {
+                    p.vy -= 320f * step
+                    p.x += p.vx * step
+                    p.y += p.vy * step
+                    p.angle += p.spin * step
+                }
+                if (p.age >= p.duration || p.y < Tuning.GROUND_Y - 24f) p.active = false
+            }
+        }
+        for (i in smokeParticlePool.indices) {
+            val p = smokeParticlePool[i]
+            if (p.active) {
+                p.age += step
+                if (!reducedMotion) {
+                    p.x += p.vx * step
+                    p.y += p.vy * step
+                    p.vx *= (1f - 2.4f * step).coerceAtLeast(0.5f)
+                    p.vy += 18f * step
+                }
+                if (p.age >= p.duration) p.active = false
             }
         }
         for (i in muzzlePool.indices) {
@@ -304,7 +373,12 @@ class BastionWorldRenderer(
         drawShieldDome(shapes, state.rivalFort, hints, shakeX, shakeY)
         drawRipplePool(shapes, shakeX, shakeY)
 
-        // Muzzle flash starbursts
+        // Crisp expanding Flak ring flashes & drifting smoke/rivet particles
+        drawFlakRingPool(shapes, hints.reducedMotion, shakeX, shakeY)
+        drawSmokeParticlePool(shapes, shakeX, shakeY)
+        drawRivetParticlePool(shapes, shakeX, shakeY)
+
+        // Directional muzzle flash starbursts
         drawMuzzlePool(shapes, shakeX, shakeY)
 
         // Repair emerald cross sparks
@@ -396,6 +470,50 @@ class BastionWorldRenderer(
             shapes.circle(rx + sx, baseY + 6f, 2.5f, 8)
             rx += 28f
         }
+
+        // Grounded timber trestle struts supporting any occupied upper-deck bay (deckRow > 0)
+        // so elevated bays never appear floating when lower bays are still empty or rubble.
+        val slots = fort.slots
+        val deckFloorY = Tuning.FORT_BASE_Y + sy
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (slot.placement.deckRow <= 0) continue
+            if (slot.state != SlotState.BUILDING && slot.state != SlotState.READY) continue
+            val p = slot.placement
+            val topY = p.y + 4f + sy
+            val leftPostX = p.x + 8f + sx
+            val rightPostX = p.x + p.width - 14f + sx
+            val strutH = (topY - deckFloorY).coerceAtLeast(8f)
+
+            // Vertical timber support posts with dark ink outline
+            shapes.color = colInk
+            shapes.rect(leftPostX - 1.5f, deckFloorY, 9f, strutH)
+            shapes.rect(rightPostX - 1.5f, deckFloorY, 9f, strutH)
+            shapes.color = colTimberDark
+            shapes.rect(leftPostX, deckFloorY, 6f, strutH)
+            shapes.rect(rightPostX, deckFloorY, 6f, strutH)
+            shapes.color = colTimber
+            shapes.rect(leftPostX + 1.5f, deckFloorY, 3f, strutH)
+            shapes.rect(rightPostX + 1.5f, deckFloorY, 3f, strutH)
+
+            // Diagonal cross-bracing under the bay for crisp tabletop diorama scaffolding
+            val braceBottom = (topY - Tuning.SLOT_HEIGHT - Tuning.SLOT_GAP).coerceAtLeast(deckFloorY)
+            shapes.color = colInk
+            shapes.rectLine(leftPostX + 3f, braceBottom + 4f, rightPostX + 3f, topY - 4f, 5f)
+            shapes.rectLine(rightPostX + 3f, braceBottom + 4f, leftPostX + 3f, topY - 4f, 5f)
+            shapes.color = colTimber
+            shapes.rectLine(leftPostX + 3f, braceBottom + 4f, rightPostX + 3f, topY - 4f, 2.5f)
+            shapes.rectLine(rightPostX + 3f, braceBottom + 4f, leftPostX + 3f, topY - 4f, 2.5f)
+
+            // Horizontal deck ledge beam directly underneath the upper bay
+            shapes.color = colInk
+            shapes.rect(p.x - 2f + sx, topY - 7f, p.width + 4f, 8f)
+            shapes.color = colTimber
+            shapes.rect(p.x + sx, topY - 5.5f, p.width, 5f)
+            shapes.color = colBrass
+            shapes.circle(leftPostX + 3f, topY - 3f, 2f, 8)
+            shapes.circle(rightPostX + 3f, topY - 3f, 2f, 8)
+        }
     }
 
     private fun drawEmptySlotBases(
@@ -480,89 +598,142 @@ class BastionWorldRenderer(
         val frameTex = sprites.fortFrameFor(fort.side)
         val isPlayer = fort.side == Side.PLAYER
         val crewTex = sprites.crewFor(fort.side)
+        val slots = fort.slots
 
-        for (i in fort.slots.indices) {
-            val slot = fort.slots[i]
+        // Pass A: Bunker bay frames (single shared texture per fort -> cuts batch flushes)
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (slot.state != SlotState.BUILDING && slot.state != SlotState.READY) continue
+            val p = slot.placement
+            batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+            drawFitted(batch, frameTex, p.x - 3f + sx, p.y - 2f + sy, p.width + 6f, p.height + 6f, alignBottom = true, flipX = false)
+        }
+        batch.color = tintWhite
+
+        // Pass B: Destroyed slot rubble (shared texture)
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (slot.state != SlotState.DESTROYED) continue
+            val p = slot.placement
+            drawFitted(batch, sprites.slotRubble, p.x + 2f + sx, p.y - 2f + sy, p.width - 4f, p.height * 0.78f, alignBottom = true, flipX = !isPlayer)
+        }
+
+        // Pass C: Tiny helmeted crew helpers (shared texture per fort, flipped to face valley for Rival)
+        if (crewTex != null) {
+            for (i in 0 until slots.size) {
+                val slot = slots[i]
+                if (slot.state != SlotState.READY) continue
+                val type = slot.moduleType ?: continue
+                if (type != ModuleType.LIGHT_MORTAR && type != ModuleType.DIRECT_CANNON && type != ModuleType.REPAIR_BAY) continue
+                val p = slot.placement
+                val bob = if (hints.reducedMotion) 0f else abs(sin(hints.animTime * 4.2f + i * 1.1f)) * 2.0f
+                val ch = 26f
+                val cw = ch * (crewTex.width.toFloat() / crewTex.height.toFloat())
+                val cx = if (isPlayer) p.x - 1f + sx else p.x + p.width - cw + 1f + sx
+                batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                tmpRegion.setRegion(crewTex)
+                if (tmpRegion.isFlipX != !isPlayer) tmpRegion.flip(true, false)
+                batch.draw(tmpRegion, cx, p.y + 12f + bob + sy, cw, ch)
+            }
+            batch.color = tintWhite
+        }
+
+        // Pass D: Active module sprites with directional weapon recoil kicks (strictly gated on !reducedMotion)
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (slot.state != SlotState.READY) continue
+            val type = slot.moduleType ?: continue
             val p = slot.placement
             val x = p.x + sx
             val y = p.y + sy
 
-            when (slot.state) {
-                SlotState.EMPTY -> Unit
-
-                SlotState.DESTROYED -> {
-                    drawFitted(batch, sprites.slotRubble, x + 2f, y - 2f, p.width - 4f, p.height * 0.78f, alignBottom = true, flipX = !isPlayer)
-                }
-
-                SlotState.BUILDING -> {
-                    batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
-                    drawFitted(batch, frameTex, x - 3f, y - 2f, p.width + 6f, p.height + 6f, alignBottom = true, flipX = false)
-                    val scaffold = if (slot.buildProgress < 0.5f) {
-                        sprites.scaffoldTimber
-                    } else {
-                        sprites.scaffoldBrass
+            var recoilX = 0f
+            var recoilY = 0f
+            if (!hints.reducedMotion && slot.recoilTimer > 0f) {
+                val maxDur = if (type == ModuleType.FLAK_TURRET) 0.22f else 0.25f
+                val k = (slot.recoilTimer / maxDur).coerceIn(0f, 1f)
+                val ease = k * k
+                val backDir = if (isPlayer) -1f else 1f
+                when (type) {
+                    ModuleType.LIGHT_MORTAR -> {
+                        recoilX = backDir * 3.2f * ease
+                        recoilY = -4.8f * ease
                     }
-                    drawFitted(batch, scaffold, x - 2f, y, p.width + 4f, p.height + 4f, alignBottom = true, flipX = false)
-                    batch.color = tintWhite
-                }
-
-                SlotState.READY -> {
-                    val type = slot.moduleType ?: continue
-                    batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
-                    drawFitted(batch, frameTex, x - 3f, y - 2f, p.width + 6f, p.height + 6f, alignBottom = true, flipX = false)
-
-                    // Optional tiny crew helper peeking near rear deck corner
-                    if (crewTex != null && (type == ModuleType.LIGHT_MORTAR || type == ModuleType.DIRECT_CANNON || type == ModuleType.REPAIR_BAY)) {
-                        val bob = if (hints.reducedMotion) 0f else abs(sin(hints.animTime * 4.2f + i * 1.1f)) * 2.0f
-                        val ch = 26f
-                        val cw = ch * (crewTex.width.toFloat() / crewTex.height.toFloat())
-                        val cx = if (isPlayer) x - 1f else x + p.width - cw + 1f
-                        batch.draw(crewTex, cx, y + 12f + bob, cw, ch)
+                    ModuleType.DIRECT_CANNON -> {
+                        recoilX = backDir * 7.5f * ease
                     }
-
-                    // Module sprite with aspect-preserved proportions, recoil kickback & faction-facing flip
-                    val modTex = sprites.moduleTexture(type)
-                    val recoilKick = if (slot.recoilTimer > 0f) {
-                        val k = (slot.recoilTimer / 0.25f).coerceIn(0f, 1f)
-                        (if (isPlayer) -1f else 1f) * k * 5.5f
-                    } else {
-                        0f
+                    ModuleType.FLAK_TURRET -> {
+                        recoilY = -5.5f * ease
                     }
-                    val boxW = if (type == ModuleType.DIRECT_CANNON) p.width * 1.06f else p.width * 0.88f
-                    val boxH = p.height * 0.86f
-                    val mx = x + (p.width - boxW) * 0.5f + recoilKick + if (type == ModuleType.DIRECT_CANNON) (if (isPlayer) 4f else -4f) else 0f
-                    val my = y + 9f
-                    val flipX = !isPlayer && type != ModuleType.SHIELD_DOME && type != ModuleType.REPAIR_BAY && type != ModuleType.SUPPLY_DYNAMO
-                    drawFitted(batch, modTex, mx, my, boxW, boxH, alignBottom = true, flipX = flipX)
-
-                    // Subtle brass scaffolding overlay during Tier-2 upgrade
-                    if (slot.upgrading) {
-                        drawFitted(batch, sprites.scaffoldBrass, x - 1f, y + 1f, p.width + 2f, p.height + 2f, alignBottom = true, flipX = false)
-                    }
-
-                    // Tier-2 golden brass crown badge above upgraded module
-                    if (slot.tier >= 2) {
-                        val crownTex = sprites.tier2Crown
-                        val ch = 16f
-                        val cw = ch * (crownTex.width.toFloat() / crownTex.height.toFloat())
-                        val cx = x + p.width * 0.5f - cw * 0.5f
-                        val cy = y + p.height - 6f
-                        batch.draw(crownTex, cx, cy, cw, ch)
-                    }
-                    batch.color = tintWhite
+                    else -> Unit
                 }
             }
+
+            batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+            val modTex = sprites.moduleTexture(type)
+            val boxW = if (type == ModuleType.DIRECT_CANNON) p.width * 1.06f else p.width * 0.88f
+            val boxH = p.height * 0.86f
+            val mx = x + (p.width - boxW) * 0.5f + recoilX + if (type == ModuleType.DIRECT_CANNON) (if (isPlayer) 4f else -4f) else 0f
+            val my = y + 9f + recoilY
+            val flipX = !isPlayer && type != ModuleType.SHIELD_DOME && type != ModuleType.REPAIR_BAY && type != ModuleType.SUPPLY_DYNAMO
+            drawFitted(batch, modTex, mx, my, boxW, boxH, alignBottom = true, flipX = flipX)
+        }
+        batch.color = tintWhite
+
+        // Pass E: Timber & brass build/upgrade scaffolding
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            val p = slot.placement
+            if (slot.state == SlotState.BUILDING && slot.buildProgress < 0.5f) {
+                batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                drawFitted(batch, sprites.scaffoldTimber, p.x - 2f + sx, p.y + sy, p.width + 4f, p.height + 4f, alignBottom = true, flipX = false)
+            }
+        }
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            val p = slot.placement
+            if (slot.state == SlotState.BUILDING && slot.buildProgress >= 0.5f) {
+                batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                drawFitted(batch, sprites.scaffoldBrass, p.x - 2f + sx, p.y + sy, p.width + 4f, p.height + 4f, alignBottom = true, flipX = false)
+            } else if (slot.state == SlotState.READY && slot.upgrading) {
+                batch.color = if (slot.flashTimer > 0f) tintHitFlash else tintWhite
+                drawFitted(batch, sprites.scaffoldBrass, p.x - 1f + sx, p.y + 1f + sy, p.width + 2f, p.height + 2f, alignBottom = true, flipX = false)
+            }
+        }
+        batch.color = tintWhite
+
+        // Pass F: Tier-2 golden brass crowns (shared texture)
+        val crownTex = sprites.tier2Crown
+        val ch = 16f
+        val cw = ch * (crownTex.width.toFloat() / crownTex.height.toFloat())
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (slot.state != SlotState.READY || slot.tier < 2) continue
+            val p = slot.placement
+            batch.draw(crownTex, p.x + p.width * 0.5f - cw * 0.5f + sx, p.y + p.height - 6f + sy, cw, ch)
         }
     }
 
     private fun drawProjectiles(batch: SpriteBatch, state: BastionMatchState, sx: Float, sy: Float) {
+        // Draw bucketed by ProjectileKind to avoid alternating mortar/cannon texture binds.
+        drawProjectilesOfKind(batch, state, ProjectileKind.MORTAR, sx, sy)
+        drawProjectilesOfKind(batch, state, ProjectileKind.CANNON, sx, sy)
+    }
+
+    private fun drawProjectilesOfKind(
+        batch: SpriteBatch,
+        state: BastionMatchState,
+        kind: ProjectileKind,
+        sx: Float,
+        sy: Float,
+    ) {
+        val tex = sprites.shellTexture(kind)
+        val w = if (kind == ProjectileKind.MORTAR) 26f else 30f
+        val h = w * (tex.height.toFloat() / tex.width.toFloat())
         val count = state.projectiles.size
         for (i in 0 until count) {
             val proj = state.projectiles[i]
-            if (!proj.active) continue
-            val tex = sprites.shellTexture(proj.kind)
-            val w = if (proj.kind == ProjectileKind.MORTAR) 26f else 30f
-            val h = w * (tex.height.toFloat() / tex.width.toFloat())
+            if (!proj.active || proj.kind != kind) continue
             val angleDeg = MathUtils.atan2(proj.vy, proj.vx) * MathUtils.radiansToDegrees
             batch.draw(
                 tex,
@@ -770,19 +941,108 @@ class BastionWorldRenderer(
         }
     }
 
+    private fun drawFlakRingPool(shapes: ShapeRenderer, reducedMotion: Boolean, sx: Float, sy: Float) {
+        for (i in flakRingPool.indices) {
+            val fx = flakRingPool[i]
+            if (!fx.active) continue
+            val t = (fx.age / fx.duration).coerceIn(0f, 1f)
+            val ease = 1f - (1f - t) * (1f - t)
+            val radius = if (reducedMotion) fx.maxRadius * 0.65f else fx.maxRadius * (0.28f + 0.72f * ease)
+            val alpha = (1f - t) * (1f - t * 0.35f)
+            val cx = fx.x + sx
+            val cy = fx.y + sy
+            if (t < 0.38f && !reducedMotion) {
+                val coreAlpha = (1f - t / 0.38f) * 0.78f
+                tintTemp.set(colFlakFlashCore.r, colFlakFlashCore.g, colFlakFlashCore.b, coreAlpha)
+                shapes.color = tintTemp
+                shapes.circle(cx, cy, radius * 0.52f, 12)
+            }
+            tintTemp.set(colFlakFlashRing.r, colFlakFlashRing.g, colFlakFlashRing.b, alpha * 0.94f)
+            shapes.color = tintTemp
+            drawRing(shapes, cx, cy, radius, (4.2f * (1f - t * 0.65f)).coerceAtLeast(1.4f), 16)
+        }
+    }
+
+    private fun drawSmokeParticlePool(shapes: ShapeRenderer, sx: Float, sy: Float) {
+        for (i in smokeParticlePool.indices) {
+            val p = smokeParticlePool[i]
+            if (!p.active) continue
+            val t = (p.age / p.duration).coerceIn(0f, 1f)
+            val alpha = (1f - t * t) * 0.85f
+            val r = p.radius * (0.75f + 0.70f * t)
+            val px = p.x + sx
+            val py = p.y + sy
+            tintTemp.set(colSmokeShadow.r, colSmokeShadow.g, colSmokeShadow.b, alpha * 0.55f)
+            shapes.color = tintTemp
+            shapes.circle(px, py - r * 0.18f, r * 1.05f, 10)
+            tintTemp.set(colSmokeCloud.r, colSmokeCloud.g, colSmokeCloud.b, alpha)
+            shapes.color = tintTemp
+            shapes.circle(px, py, r, 10)
+        }
+    }
+
+    private fun drawRivetParticlePool(shapes: ShapeRenderer, sx: Float, sy: Float) {
+        for (i in rivetParticlePool.indices) {
+            val p = rivetParticlePool[i]
+            if (!p.active) continue
+            val t = (p.age / p.duration).coerceIn(0f, 1f)
+            val alpha = (1f - t * 0.7f).coerceIn(0f, 1f)
+            val px = p.x + sx
+            val py = p.y + sy
+            val sz = p.size
+            val cosA = cos(p.angle)
+            val sinA = sin(p.angle)
+            val dx = cosA * sz
+            val dy = sinA * sz
+            tintTemp.set(colInk.r, colInk.g, colInk.b, alpha)
+            shapes.color = tintTemp
+            shapes.rectLine(px - dx, py - dy, px + dx, py + dy, sz * 1.35f)
+            tintTemp.set(colBrass.r, colBrass.g, colBrass.b, alpha)
+            shapes.color = tintTemp
+            shapes.rectLine(px - dx * 0.72f, py - dy * 0.72f, px + dx * 0.72f, py + dy * 0.72f, sz * 0.82f)
+        }
+    }
+
     private fun drawMuzzlePool(shapes: ShapeRenderer, sx: Float, sy: Float) {
         for (i in muzzlePool.indices) {
             val fx = muzzlePool[i]
             if (!fx.active) continue
             val t = (fx.age / fx.duration).coerceIn(0f, 1f)
             val alpha = 1f - t
-            val r = fx.radius * (0.7f + 0.55f * t)
+            val r = fx.radius * (0.72f + 0.50f * t)
+            val cx = fx.x + sx
+            val cy = fx.y + sy
+            val dir = fx.dir
+
+            // Directional outer flame spikes
             tintTemp.set(colMuzzleOuter.r, colMuzzleOuter.g, colMuzzleOuter.b, colMuzzleOuter.a * alpha)
             shapes.color = tintTemp
-            shapes.circle(fx.x + fx.dir * r * 0.28f + sx, fx.y + sy, r, 10)
+            if (dir != 0f) {
+                val baseAngle = if (fx.angledUp) (if (dir > 0f) 0.78f else MathUtils.PI - 0.78f) else (if (dir > 0f) 0f else MathUtils.PI)
+                for (s in -1..1) {
+                    val a = baseAngle + s * 0.42f
+                    val len = r * (if (s == 0) 1.75f else 1.25f)
+                    val tipX = cx + cos(a) * len
+                    val tipY = cy + sin(a) * len
+                    val perpX = -sin(a) * (r * 0.36f)
+                    val perpY = cos(a) * (r * 0.36f)
+                    shapes.triangle(cx + perpX, cy + perpY, cx - perpX, cy - perpY, tipX, tipY)
+                }
+            } else {
+                // Impact starburst
+                for (s in 0 until 5) {
+                    val a = s * (MathUtils.PI2 / 5f) + 0.3f
+                    val tipX = cx + cos(a) * (r * 1.45f)
+                    val tipY = cy + sin(a) * (r * 1.45f)
+                    val perpX = -sin(a) * (r * 0.32f)
+                    val perpY = cos(a) * (r * 0.32f)
+                    shapes.triangle(cx + perpX, cy + perpY, cx - perpX, cy - perpY, tipX, tipY)
+                }
+            }
+            shapes.circle(cx + dir * r * 0.22f, cy, r * 0.85f, 10)
             tintTemp.set(colMuzzleCore.r, colMuzzleCore.g, colMuzzleCore.b, colMuzzleCore.a * alpha)
             shapes.color = tintTemp
-            shapes.circle(fx.x + fx.dir * r * 0.15f + sx, fx.y + sy, r * 0.55f, 8)
+            shapes.circle(cx + dir * r * 0.14f, cy, r * 0.50f, 8)
         }
     }
 
@@ -1004,6 +1264,16 @@ class BastionWorldRenderer(
         fx.duration = 0.42f
     }
 
+    private fun spawnFlakRing(x: Float, y: Float, maxRadius: Float) {
+        val fx = nextSlot(flakRingPool)
+        fx.active = true
+        fx.x = x
+        fx.y = y
+        fx.maxRadius = maxRadius
+        fx.age = 0f
+        fx.duration = 0.26f
+    }
+
     private fun spawnRivet(x: Float, y: Float, size: Float, duration: Float) {
         val fx = nextSlot(rivetPool)
         fx.active = true
@@ -1014,15 +1284,56 @@ class BastionWorldRenderer(
         fx.duration = duration
     }
 
-    private fun spawnMuzzle(x: Float, y: Float, dir: Float, radius: Float, duration: Float) {
+    private fun spawnRivetBurst(x: Float, y: Float, count: Int, speedScale: Float) {
+        for (i in 0 until count) {
+            val p = nextSlot(rivetParticlePool)
+            val angle = nextFxFloat(0.25f, MathUtils.PI - 0.25f)
+            val speed = nextFxFloat(85f, 195f) * speedScale
+            p.active = true
+            p.x = x + nextFxFloat(-8f, 8f)
+            p.y = y + nextFxFloat(-6f, 6f)
+            p.vx = cos(angle) * speed
+            p.vy = sin(angle) * speed + 35f
+            p.angle = nextFxFloat(0f, MathUtils.PI2)
+            p.spin = nextFxFloat(-10f, 10f)
+            p.size = nextFxFloat(2.4f, 4.2f)
+            p.age = 0f
+            p.duration = nextFxFloat(0.45f, 0.78f)
+        }
+    }
+
+    private fun spawnSmokeBurst(x: Float, y: Float, count: Int, baseRadius: Float, spreadSpeed: Float) {
+        for (i in 0 until count) {
+            val p = nextSlot(smokeParticlePool)
+            val angle = nextFxFloat(0f, MathUtils.PI2)
+            val speed = nextFxFloat(0.35f, 1.0f) * spreadSpeed
+            p.active = true
+            p.x = x + nextFxFloat(-6f, 6f)
+            p.y = y + nextFxFloat(-4f, 6f)
+            p.vx = cos(angle) * speed
+            p.vy = abs(sin(angle)) * speed * 0.75f + 14f
+            p.radius = baseRadius * nextFxFloat(0.75f, 1.25f)
+            p.age = 0f
+            p.duration = nextFxFloat(0.38f, 0.68f)
+        }
+    }
+
+    private fun spawnMuzzle(x: Float, y: Float, dir: Float, radius: Float, duration: Float, angledUp: Boolean = false) {
         val fx = nextSlot(muzzlePool)
         fx.active = true
         fx.x = x
         fx.y = y
         fx.dir = dir
         fx.radius = radius
+        fx.angledUp = angledUp
         fx.age = 0f
         fx.duration = duration
+    }
+
+    private fun nextFxFloat(min: Float, max: Float): Float {
+        fxSeed = fxSeed * 1664525 + 1013904223
+        val frac = ((fxSeed ushr 8) and 0xFFFFFF) / 16777216f
+        return min + (max - min) * frac
     }
 
     private fun spawnRipple(side: Side, x: Float, y: Float, broken: Boolean) {
@@ -1079,13 +1390,32 @@ class BastionWorldRenderer(
         var size: Float = 48f
     }
 
+    private class FlakRingFx : PooledFx() {
+        var maxRadius: Float = 44f
+    }
+
     private class StripFx : PooledFx() {
         var size: Float = 56f
+    }
+
+    private class RivetParticle : PooledFx() {
+        var vx: Float = 0f
+        var vy: Float = 0f
+        var angle: Float = 0f
+        var spin: Float = 0f
+        var size: Float = 3f
+    }
+
+    private class SmokeParticle : PooledFx() {
+        var vx: Float = 0f
+        var vy: Float = 0f
+        var radius: Float = 10f
     }
 
     private class MuzzleFx : PooledFx() {
         var dir: Float = 1f
         var radius: Float = 16f
+        var angledUp: Boolean = false
     }
 
     private class RippleFx : PooledFx() {
@@ -1098,6 +1428,8 @@ class BastionWorldRenderer(
     companion object {
         private const val MAX_FLAK_FX = 16
         private const val MAX_RIVET_FX = 24
+        private const val MAX_RIVET_PARTICLES = 48
+        private const val MAX_SMOKE_PARTICLES = 36
         private const val MAX_MUZZLE_FX = 16
         private const val MAX_RIPPLE_FX = 12
         private const val MAX_REPAIR_FX = 16

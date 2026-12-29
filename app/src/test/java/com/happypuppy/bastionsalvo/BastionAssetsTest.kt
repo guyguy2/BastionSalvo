@@ -77,13 +77,18 @@ class BastionAssetsTest {
         for (key in BastionAudioController.SfxKey.entries) {
             val file = File(assetsDir, key.path)
             assertTrue("Missing SFX asset: ${file.path}", file.exists())
-            assertValidPcmWav(file, expectedChannels = 1, expectedRate = 22050, expectedBits = 16)
+            val stats = assertValidPcmWav(file, expectedChannels = 1, expectedRate = 22050, expectedBits = 16)
+            assertTrue("${file.name} peak (${stats.peakAbs}) must stay below clipping (< 32700)", stats.peakAbs < 32700)
+            assertTrue("${file.name} peak (${stats.peakAbs}) must be normalized (>= 20000)", stats.peakAbs >= 20000)
         }
 
         val music = File(assetsDir, BastionAudioController.SKIRMISH_MUSIC_PATH)
         assertTrue("Missing music loop asset: ${music.path}", music.exists())
-        assertValidPcmWav(music, expectedChannels = 1, expectedRate = 22050, expectedBits = 16)
+        val musicStats = assertValidPcmWav(music, expectedChannels = 1, expectedRate = 22050, expectedBits = 16)
         assertTrue("skirmish_loop.wav must contain multi-second audio", music.length() > 200_000L)
+        assertTrue("skirmish_loop.wav peak (${musicStats.peakAbs}) must leave mix headroom (<= 24000)", musicStats.peakAbs <= 24000)
+        assertTrue("skirmish_loop.wav start sample must cross near zero for clickless looping", kotlin.math.abs(musicStats.firstSample) <= 32)
+        assertTrue("skirmish_loop.wav end sample must cross near zero for clickless looping", kotlin.math.abs(musicStats.lastSample) <= 32)
     }
 
     @Test
@@ -102,7 +107,9 @@ class BastionAssetsTest {
         )
     }
 
-    private fun assertValidPcmWav(file: File, expectedChannels: Int, expectedRate: Int, expectedBits: Int) {
+    private data class WavSampleStats(val peakAbs: Int, val firstSample: Int, val lastSample: Int)
+
+    private fun assertValidPcmWav(file: File, expectedChannels: Int, expectedRate: Int, expectedBits: Int): WavSampleStats {
         val bytes = file.readBytes()
         assertTrue("${file.name} too small for WAV header", bytes.size > 44)
         DataInputStream(ByteArrayInputStream(bytes)).use { input ->
@@ -131,6 +138,36 @@ class BastionAssetsTest {
             assertEquals("${file.name} channels", expectedChannels, channels)
             assertEquals("${file.name} sampleRate", expectedRate, sampleRate)
             assertEquals("${file.name} bitsPerSample", expectedBits, bitsPerSample)
+
+            // Skip any extra fmt bytes and locate the PCM data subchunk
+            val extraFmt = fmtSize - 16
+            if (extraFmt > 0) input.skipBytes(extraFmt)
+            val chunkId = ByteArray(4)
+            var dataSize = 0
+            while (input.available() >= 8) {
+                input.readFully(chunkId)
+                val size = readIntLE(input)
+                if (String(chunkId, Charsets.US_ASCII) == "data") {
+                    dataSize = size
+                    break
+                }
+                if (size > 0) input.skipBytes(size)
+            }
+            assertTrue("${file.name} must contain non-empty PCM data chunk", dataSize >= 4)
+            val sampleCount = minOf(dataSize, input.available()) / 2
+            var peak = 0
+            var first = 0
+            var last = 0
+            for (i in 0 until sampleCount) {
+                val lo = input.readUnsignedByte()
+                val hi = input.readUnsignedByte()
+                val sample = ((hi shl 8) or lo).toShort().toInt()
+                if (i == 0) first = sample
+                last = sample
+                val absVal = kotlin.math.abs(sample)
+                if (absVal > peak) peak = absVal
+            }
+            return WavSampleStats(peak, first, last)
         }
     }
 

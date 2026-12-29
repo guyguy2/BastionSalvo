@@ -248,4 +248,161 @@ class BastionEngineTest {
         assertEquals(runA.playerFort.shotsFired, runB.playerFort.shotsFired)
         assertEquals(runA.rivalFort.shotsFired, runB.rivalFort.shotsFired)
     }
+
+    @Test
+    fun simultaneousCoreDestructionTieBreaksByDamageDealtAndSetsDefeatOnPlayerLoss() {
+        // Case 1: Simultaneous 0-HP tie where player dealt more damage -> VICTORY
+        val tiePlayerWin = BastionEngine(seed = 11L).apply {
+            startMatch(CommanderId.CADET, seed = 11L)
+            state.playerFort.core.hp = 0f
+            state.rivalFort.core.hp = 0f
+            state.playerFort.damageDealtToEnemy = 520f
+            state.rivalFort.damageDealtToEnemy = 490f
+            stepFixed(Tuning.FIXED_TIMESTEP)
+        }
+        assertEquals(Side.PLAYER, tiePlayerWin.state.winner)
+        assertEquals(GamePhase.VICTORY, tiePlayerWin.state.phase)
+
+        // Case 2: Simultaneous 0-HP tie where rival dealt more damage -> DEFEAT
+        val tieRivalWin = BastionEngine(seed = 12L).apply {
+            startMatch(CommanderId.CADET, seed = 12L)
+            state.playerFort.core.hp = 0f
+            state.rivalFort.core.hp = 0f
+            state.playerFort.damageDealtToEnemy = 410f
+            state.rivalFort.damageDealtToEnemy = 530f
+            stepFixed(Tuning.FIXED_TIMESTEP)
+        }
+        assertEquals(Side.RIVAL, tieRivalWin.state.winner)
+        assertEquals(GamePhase.DEFEAT, tieRivalWin.state.phase)
+
+        // Case 3: Pure player defeat
+        val defeat = BastionEngine(seed = 13L).apply {
+            startMatch(CommanderId.CADET, seed = 13L)
+            state.playerFort.core.hp = 0f
+            stepFixed(Tuning.FIXED_TIMESTEP)
+        }
+        assertEquals(Side.RIVAL, defeat.state.winner)
+        assertEquals(GamePhase.DEFEAT, defeat.state.phase)
+        assertTrue(defeat.state.audioEvents.contains(SimAudioEvent.DEFEAT))
+    }
+
+    @Test
+    fun updateClampsHugeDtNegativeDtAndIgnoresNaNWithoutPoisoningAccumulator() {
+        val engine = BastionEngine(seed = 14L)
+        engine.startMatch(CommanderId.CADET, seed = 14L)
+
+        // Non-finite and negative dt must be ignored safely without poisoning accumulator
+        engine.update(Float.NaN)
+        engine.update(Float.POSITIVE_INFINITY)
+        engine.update(Float.NEGATIVE_INFINITY)
+        engine.update(-1.0f)
+        engine.update(0f)
+        assertEquals(0L, engine.state.tickCount)
+
+        // Huge dt spike must be clamped to MAX_DT (<= MAX_SUBSTEPS)
+        engine.update(5.0f)
+        assertTrue("Huge dt must cap substeps <= MAX_SUBSTEPS", engine.state.tickCount in 1..Tuning.MAX_SUBSTEPS.toLong())
+
+        // Normal update after NaN still advances cleanly
+        val ticksBefore = engine.state.tickCount
+        engine.update(Tuning.FIXED_TIMESTEP)
+        assertTrue("Simulation must continue advancing after NaN/spike inputs", engine.state.tickCount > ticksBefore)
+    }
+
+    @Test
+    fun scrapAndDestroyClearStaleRepairPriorityAndRecalculateShieldCap() {
+        val engine = BastionEngine(seed = 15L)
+        engine.startMatch(CommanderId.CADET, seed = 15L)
+        val fort = engine.state.playerFort
+        fort.munitions = 200f
+        fort.power = 120f
+
+        assertTrue(engine.buildModule(Side.PLAYER, 1, ModuleType.SHIELD_DOME))
+        repeat(((Tuning.BUILD_TIME_HEAVY + 0.2f) / Tuning.FIXED_TIMESTEP).toInt()) {
+            engine.stepFixed(Tuning.FIXED_TIMESTEP)
+        }
+        assertEquals(Tuning.SHIELD_BARRIER_HP, fort.shieldBarrierMaxHp, 0.01f)
+        assertTrue(fort.hasActiveShieldBarrier())
+
+        // Set repair priority on slot 1 then scrap it -> priority clears and shield barrier drops to 0
+        assertTrue(engine.setRepairPriority(Side.PLAYER, 1))
+        assertEquals(1, fort.repairPrioritySlot)
+        assertTrue(engine.scrapModule(Side.PLAYER, 1))
+        assertEquals(null, fort.repairPrioritySlot)
+        assertEquals(0f, fort.shieldBarrierMaxHp, 0.01f)
+        assertEquals(0f, fort.shieldBarrierHp, 0.01f)
+        assertFalse(fort.hasActiveShieldBarrier())
+    }
+
+    @Test
+    fun salvoSyncSurvivesWeaponLossDuringHoldAndRejectsZeroWeaponFort() {
+        val engine = BastionEngine(seed = 16L)
+        engine.startMatch(CommanderId.CADET, seed = 16L)
+        val fort = engine.state.playerFort
+
+        // Trigger Salvo Sync, then scrap the only weapon during the 0.6s hold -> must complete cleanly without crash
+        assertTrue(engine.triggerSalvoSync(Side.PLAYER))
+        assertTrue(engine.scrapModule(Side.PLAYER, Tuning.STARTER_MORTAR_SLOT))
+        repeat(60) { engine.stepFixed(Tuning.FIXED_TIMESTEP) }
+        assertEquals(0f, fort.salvoSyncHoldTimer, 0.001f)
+
+        // With 0 ready weapons and cooldown cleared, Salvo Sync must reject cleanly
+        fort.salvoSyncCooldown = 0f
+        assertFalse(engine.triggerSalvoSync(Side.PLAYER))
+    }
+
+    @Test
+    fun mortarSplashBreakingShieldEmitsShieldBreakAndSpatialAudioCuesPreserveSideAndX() {
+        val engine = BastionEngine(seed = 17L)
+        engine.startMatch(CommanderId.CADET, seed = 17L)
+
+        val playerFort = engine.state.playerFort
+        val rivalFort = engine.state.rivalFort
+        // Suppress rival weapons
+        rivalFort.slots[Tuning.STARTER_MORTAR_SLOT].reloadTimer = 99f
+
+        // Give rival a nearly-broken Shield Dome (2 HP left) + adjacent bay next to target slot 2
+        val shieldSlot = rivalFort.slots[4]
+        shieldSlot.state = SlotState.READY
+        shieldSlot.moduleType = ModuleType.SHIELD_DOME
+        shieldSlot.maxHp = Tuning.SHIELD_HP
+        shieldSlot.hp = Tuning.SHIELD_HP
+        rivalFort.shieldBarrierMaxHp = Tuning.SHIELD_BARRIER_HP
+        rivalFort.shieldBarrierHp = 2.0f
+
+        val adjSlot = rivalFort.slots[1]
+        adjSlot.state = SlotState.READY
+        adjSlot.moduleType = ModuleType.SUPPLY_DYNAMO
+        adjSlot.maxHp = Tuning.DYNAMO_HP
+        adjSlot.hp = Tuning.DYNAMO_HP
+
+        assertTrue(engine.lockTarget(Side.PLAYER, Tuning.STARTER_MORTAR_SLOT, 2))
+        engine.state.clearAudioEvents()
+
+        val events = ArrayList<SimAudioEvent>(32)
+        val sides = ArrayList<Side>(32)
+        val xs = FloatArray(BastionMatchState.AUDIO_EVENT_CAPACITY)
+        var sawMortarOnLeft = false
+        var sawShieldBreakOnRight = false
+
+        repeat(240) {
+            // Keep rival shield barrier fragile (<= 2 HP) so Mortar splash (4 HP) cleanly shatters it on impact.
+            if (rivalFort.shieldBarrierHp > 2.0f) rivalFort.shieldBarrierHp = 2.0f
+            engine.stepFixed(Tuning.FIXED_TIMESTEP)
+            val count = engine.drainAudioCues(events, sides, xs)
+            for (i in 0 until count) {
+                if (events[i] == SimAudioEvent.MORTAR_FIRE && sides[i] == Side.PLAYER && xs[i] < Tuning.VIRTUAL_WIDTH * 0.5f) {
+                    sawMortarOnLeft = true
+                }
+                if (events[i] == SimAudioEvent.SHIELD_BREAK && sides[i] == Side.RIVAL && xs[i] > Tuning.VIRTUAL_WIDTH * 0.5f) {
+                    sawShieldBreakOnRight = true
+                }
+            }
+            events.clear()
+            sides.clear()
+        }
+
+        assertTrue("Player mortar fire cue should pan on left half of valley", sawMortarOnLeft)
+        assertTrue("Mortar splash breaking rival shield must emit SHIELD_BREAK on right half", sawShieldBreakOnRight)
+    }
 }

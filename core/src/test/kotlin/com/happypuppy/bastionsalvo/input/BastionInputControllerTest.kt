@@ -191,4 +191,60 @@ class BastionInputControllerTest {
         controller.onBackPressed(engine, splash)
         assertEquals(GamePhase.PLAYING, engine.state.phase)
     }
+
+    @Test
+    fun resetTransientInputClearsGhostDragAcrossPauseAndBackHandlesTitleAndConfirmReset() {
+        val engine = newStartedEngine()
+        val controller = BastionInputController()
+        val save = BastionSaveData()
+        val splash = dismissedSplash()
+
+        // Start dragging from player mortar, then pause mid-drag -> resetTransientInput clears ghost arc
+        val mortar = engine.state.playerFort.slots[Tuning.STARTER_MORTAR_SLOT]
+        controller.onTouchDown(0, mortar.placement.centerX, mortar.placement.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue(controller.onTouchDragged(0, 500f, 260f, engine, splash))
+        assertTrue(controller.dragState.isDraggingArc)
+
+        engine.pause()
+        controller.resetTransientInput()
+        assertFalse("Ghost drag arc must clear on lifecycle pause", controller.dragState.isDraggingArc)
+        assertEquals(TargetDragState.NO_POINTER, controller.dragState.activePointerId)
+
+        // Back from CONFIRM_RESET returns cleanly to SETTINGS (not NONE)
+        controller.uiState.overlay = ActiveOverlay.CONFIRM_RESET
+        controller.onBackPressed(engine, splash)
+        assertEquals(ActiveOverlay.SETTINGS, controller.uiState.overlay)
+
+        // Back from SETTINGS closes overlay
+        controller.onBackPressed(engine, splash)
+        assertEquals(ActiveOverlay.NONE, controller.uiState.overlay)
+
+        // Back on TITLE emits ExitApp instead of trapping the user
+        engine.setPhase(GamePhase.TITLE)
+        val titleBackActions = controller.onBackPressed(engine, splash)
+        assertTrue("Back on TITLE should emit ExitApp", titleBackActions.contains(BastionUiAction.ExitApp))
+    }
+
+    @Test
+    fun rapidDuplicateTapsOnBuildSalvoAndPatchSpendOnceOnly() {
+        val engine = newStartedEngine()
+        val controller = BastionInputController()
+        val save = BastionSaveData()
+        val splash = dismissedSplash()
+        val tray = BastionUiLayout.bottomTray(960f)
+
+        val emptySlot = engine.state.playerFort.slots[1].placement
+        val munBefore = engine.state.playerFort.munitions
+        controller.onTouchDown(0, emptySlot.centerX, emptySlot.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        val flakRect = tray.moduleRects[2]
+        // Rapid double-tap on Flak pill -> builds slot 1 once only!
+        controller.onTouchDown(0, flakRect.centerX, flakRect.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        controller.onTouchDown(0, flakRect.centerX, flakRect.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals(munBefore - Tuning.FLAK_COST, engine.state.playerFort.munitions, 0.01f)
+
+        // Rapid double-tap on Salvo Sync -> triggers once only!
+        controller.onTouchDown(0, tray.salvoBtn.centerX, tray.salvoBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        controller.onTouchDown(0, tray.salvoBtn.centerX, tray.salvoBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals(1, engine.state.playerFort.salvoSyncUses)
+    }
 }

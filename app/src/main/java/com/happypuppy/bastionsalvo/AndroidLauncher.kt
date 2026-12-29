@@ -9,8 +9,12 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.backends.android.AndroidApplication
 import com.badlogic.gdx.backends.android.AndroidApplicationConfiguration
 
@@ -32,6 +36,9 @@ class AndroidLauncher : AndroidApplication() {
 
     @Volatile
     private var firstFrameRendered: Boolean = false
+
+    private var gameInstance: BastionSalvoGdxGame? = null
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -69,6 +76,7 @@ class AndroidLauncher : AndroidApplication() {
             hapticDriver = AndroidHapticDriver(applicationContext),
             safeInsetsPxProvider = { readWindowSafeInsetsPx() },
             safeHorizontalInsetsPxProvider = { readWindowHorizontalSafeInsetsPx() },
+            safeInsetsPxReader = { out -> fillWindowSafeInsetsPx(out) },
             systemReducedMotionProvider = { readSystemReducedMotion() },
             appVersionName = BuildConfig.VERSION_NAME,
             appVersionCode = BuildConfig.VERSION_CODE,
@@ -77,23 +85,78 @@ class AndroidLauncher : AndroidApplication() {
             onRateApp = { openPlayStore() },
             onOpenPrivacyPolicy = { openExternalUrl(getString(R.string.privacy_policy_url)) },
             onFirstFrameRendered = { firstFrameRendered = true },
+            onExitApp = { runOnUiThread { finish() } },
         )
 
-        initialize(BastionSalvoGdxGame(bridge = bridge), config)
+        val game = BastionSalvoGdxGame(bridge = bridge)
+        gameInstance = game
+        initialize(game, config)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decorView = window.decorView
             decorView.setOnApplyWindowInsetsListener { view, windowInsets ->
-                val insets = windowInsets.getInsets(SAFE_INSET_TYPES)
-                cachedTopInsetPx = insets.top.toFloat()
-                cachedBottomInsetPx = insets.bottom.toFloat()
-                cachedLeftInsetPx = insets.left.toFloat()
-                cachedRightInsetPx = insets.right.toFloat()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val insets = windowInsets.getInsets(SAFE_INSET_TYPES)
+                    cachedTopInsetPx = insets.top.toFloat()
+                    cachedBottomInsetPx = insets.bottom.toFloat()
+                    cachedLeftInsetPx = insets.left.toFloat()
+                    cachedRightInsetPx = insets.right.toFloat()
+                } else {
+                    val cutout = windowInsets.displayCutout
+                    cachedTopInsetPx = (cutout?.safeInsetTop ?: 0).toFloat()
+                    cachedBottomInsetPx = (cutout?.safeInsetBottom ?: 0).toFloat()
+                    cachedLeftInsetPx = (cutout?.safeInsetLeft ?: 0).toFloat()
+                    cachedRightInsetPx = (cutout?.safeInsetRight ?: 0).toFloat()
+                }
                 hasAppliedInsets = true
                 view.onApplyWindowInsets(windowInsets)
             }
             decorView.requestApplyInsets()
         }
+        applyImmersiveSystemBars()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback {
+                val g = gameInstance
+                if (g != null && g.shouldInterceptSystemBack) {
+                    Gdx.app?.postRunnable { g.handleSystemBack() }
+                } else {
+                    finish()
+                }
+            }
+            backInvokedCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback,
+            )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveSystemBars()
+        }
+    }
+
+    private fun applyImmersiveSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.apply {
+                hide(WindowInsets.Type.systemBars())
+                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let { cb ->
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            }
+            backInvokedCallback = null
+        }
+        gameInstance = null
+        super.onDestroy()
     }
 
     private fun openPlayStore() {
@@ -125,12 +188,49 @@ class AndroidLauncher : AndroidApplication() {
         }
     }
 
+    private fun fillWindowSafeInsetsPx(out: FloatArray) {
+        if (hasAppliedInsets) {
+            out[0] = cachedTopInsetPx
+            out[1] = cachedBottomInsetPx
+            out[2] = cachedLeftInsetPx
+            out[3] = cachedRightInsetPx
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val rootInsets = window?.decorView?.rootWindowInsets
+            if (rootInsets != null) {
+                val insets = rootInsets.getInsets(SAFE_INSET_TYPES)
+                out[0] = insets.top.toFloat()
+                out[1] = insets.bottom.toFloat()
+                out[2] = insets.left.toFloat()
+                out[3] = insets.right.toFloat()
+                return
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val cutout = window?.decorView?.rootWindowInsets?.displayCutout
+            if (cutout != null) {
+                out[0] = cutout.safeInsetTop.toFloat()
+                out[1] = cutout.safeInsetBottom.toFloat()
+                out[2] = cutout.safeInsetLeft.toFloat()
+                out[3] = cutout.safeInsetRight.toFloat()
+                return
+            }
+        }
+        out[0] = 0f
+        out[1] = 0f
+        out[2] = 0f
+        out[3] = 0f
+    }
+
     private fun readWindowSafeInsetsPx(): Pair<Float, Float> {
         if (hasAppliedInsets) return cachedTopInsetPx to cachedBottomInsetPx
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val rootInsets = window?.decorView?.rootWindowInsets ?: return 0f to 0f
             val insets = rootInsets.getInsets(SAFE_INSET_TYPES)
             return insets.top.toFloat() to insets.bottom.toFloat()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val cutout = window?.decorView?.rootWindowInsets?.displayCutout ?: return 0f to 0f
+            return cutout.safeInsetTop.toFloat() to cutout.safeInsetBottom.toFloat()
         }
         return 0f to 0f
     }
@@ -141,6 +241,9 @@ class AndroidLauncher : AndroidApplication() {
             val rootInsets = window?.decorView?.rootWindowInsets ?: return 0f to 0f
             val insets = rootInsets.getInsets(SAFE_INSET_TYPES)
             return insets.left.toFloat() to insets.right.toFloat()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val cutout = window?.decorView?.rootWindowInsets?.displayCutout ?: return 0f to 0f
+            return cutout.safeInsetLeft.toFloat() to cutout.safeInsetRight.toFloat()
         }
         return 0f to 0f
     }

@@ -249,6 +249,56 @@ class BastionBallisticsTest {
         assertFalse(rivalFort.core.isDestroyed)
     }
 
+    @Test
+    fun rivalProjectilesAgainstPlayerShieldAndPlayerFlakMirrorSymmetry() {
+        val engine = BastionEngine(seed = 250L)
+        engine.startMatch(rivalCommander = CommanderId.CADET, seed = 250L)
+
+        val playerFort = engine.state.playerFort
+        val rivalFort = engine.state.rivalFort
+
+        // Suppress player weapon fire; equip player with Shield Dome + Flak Turret
+        playerFort.slots[Tuning.STARTER_MORTAR_SLOT].reloadTimer = 99f
+        installReadyModule(playerFort, 4, ModuleType.SHIELD_DOME)
+        playerFort.shieldBarrierMaxHp = Tuning.SHIELD_BARRIER_HP
+        playerFort.shieldBarrierHp = Tuning.SHIELD_BARRIER_HP
+        installReadyModule(playerFort, 5, ModuleType.FLAK_TURRET)
+
+        // 1. Rival fires a Mortar at Player Core -> intercepted mid-air by Player Flak
+        rivalFort.slots[Tuning.STARTER_MORTAR_SLOT].reloadTimer = 0.1f
+        assertTrue(engine.lockTarget(Side.RIVAL, Tuning.STARTER_MORTAR_SLOT, TargetIndices.CORE_REACTOR))
+        val playerCoreBefore = playerFort.core.hp
+        stepSeconds(engine, 3.0f)
+
+        assertEquals("Player Flak must intercept incoming Rival Mortar", 1, playerFort.shellsInterceptedByUs)
+        assertEquals(playerCoreBefore, playerFort.core.hp, 0.01f)
+
+        // 2. Rival fires a Direct Cannon at Player Core -> blocked by Player Front Shield Dome
+        installReadyModule(rivalFort, 2, ModuleType.DIRECT_CANNON)
+        rivalFort.slots[2].reloadTimer = 0.1f
+        assertTrue(engine.lockTarget(Side.RIVAL, 2, TargetIndices.CORE_REACTOR))
+        stepSeconds(engine, 1.5f)
+
+        assertTrue("Player Shield Dome must block incoming Rival Direct Cannon", playerFort.cannonHitsBlockedByShield >= 1)
+        assertEquals(playerCoreBefore, playerFort.core.hp, 0.01f)
+    }
+
+    @Test
+    fun solveArcHandlesZeroDistanceAndExtremeCornersSafely() {
+        for (highArc in listOf(true, false)) {
+            val zeroDist = BastionBallistics.solveArc(200f, 200f, 200f, 200f, highArc)
+            assertTrue("Zero-distance flightTime must be finite > 0", zeroDist.flightTime.isFinite() && zeroDist.flightTime > 0f)
+            assertTrue("Zero-distance vx must be finite", zeroDist.vx.isFinite())
+            assertTrue("Zero-distance vy must be finite", zeroDist.vy.isFinite())
+
+            val extreme = BastionBallistics.solveArc(40f, 134f, 920f, 380f, highArc)
+            assertTrue("Extreme flightTime finite > 0", extreme.flightTime.isFinite() && extreme.flightTime > 0f)
+            val (ex, ey) = BastionBallistics.positionAt(40f, 134f, extreme, extreme.flightTime)
+            assertEquals(920f, ex, 0.1f)
+            assertEquals(380f, ey, 0.1f)
+        }
+    }
+
     private fun installReadyModule(fort: FortState, slotIndex: Int, type: ModuleType) {
         val slot = fort.slots[slotIndex]
         slot.state = SlotState.READY

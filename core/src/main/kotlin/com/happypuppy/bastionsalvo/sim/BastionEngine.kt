@@ -22,6 +22,9 @@ class BastionEngine(
 
     private val playerAiBrain = AiBrainState()
     private val rivalAiBrain = AiBrainState()
+    private val projectilePool = ArrayList<ProjectileState>(32)
+    private val launchScratch = BastionBallistics.MutableLaunchSolution()
+    private val stepScratch = BastionBallistics.MutableStepResult()
 
     var state: BastionMatchState = createInitialMatchState(CommanderId.CADET, null)
         private set
@@ -76,6 +79,7 @@ class BastionEngine(
      */
     fun update(rawDt: Float) {
         if (state.phase != GamePhase.PLAYING) return
+        if (!rawDt.isFinite() || rawDt <= 0f) return
 
         val clampedDt = rawDt.coerceIn(0f, Tuning.MAX_DT)
         if (state.simSpeed == SimSpeed.PAUSED || clampedDt <= 0f) return
@@ -117,7 +121,7 @@ class BastionEngine(
         // 2:30 Overdrive Escalation trigger
         if (!state.overdriveActive && state.elapsedSeconds >= Tuning.OVERDRIVE_START_SECONDS) {
             state.overdriveActive = true
-            state.audioEvents.add(SimAudioEvent.OVERDRIVE_START)
+            state.emitAudio(SimAudioEvent.OVERDRIVE_START, Side.PLAYER, Tuning.VIRTUAL_WIDTH * 0.5f)
             state.vfxEvents.add(VfxEvent.OverdrivePulse(state.elapsedSeconds))
             state.screenShake = maxOf(state.screenShake, 5f)
         }
@@ -180,7 +184,7 @@ class BastionEngine(
         slot.flakCooldown = 0f
         slot.targetIndex = defaultTargetFor(side.opponent(), type)
 
-        state.audioEvents.add(SimAudioEvent.MODULE_BUILD_START)
+        state.emitAudio(SimAudioEvent.MODULE_BUILD_START, side, slot.placement.centerX)
         return true
     }
 
@@ -213,7 +217,7 @@ class BastionEngine(
 
         slot.upgrading = true
         slot.upgradeRemaining = Tuning.BUILD_TIME_UPGRADE
-        state.audioEvents.add(SimAudioEvent.MODULE_BUILD_START)
+        state.emitAudio(SimAudioEvent.MODULE_BUILD_START, side, slot.placement.centerX)
         return true
     }
 
@@ -235,8 +239,11 @@ class BastionEngine(
         }
 
         clearSlotToEmpty(slot)
+        if (fort.repairPrioritySlot == slotIndex) {
+            fort.repairPrioritySlot = null
+        }
         recalculateShieldCap(fort)
-        state.audioEvents.add(SimAudioEvent.MODULE_SCRAPPED)
+        state.emitAudio(SimAudioEvent.MODULE_SCRAPPED, side, slot.placement.centerX)
         return true
     }
 
@@ -262,6 +269,7 @@ class BastionEngine(
     }
 
     fun setRepairPriority(side: Side, targetIndex: Int?): Boolean {
+        if (state.phase != GamePhase.PLAYING && state.phase != GamePhase.PAUSED) return false
         if (targetIndex != null && !TargetIndices.isValid(targetIndex)) return false
         state.fortOf(side).repairPrioritySlot = targetIndex
         return true
@@ -277,13 +285,15 @@ class BastionEngine(
         fort.salvoSyncCooldown = Tuning.SALVO_SYNC_COOLDOWN_SECONDS
         fort.salvoSyncUses++
 
-        for (slot in fort.slots) {
+        val slots = fort.slots
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.isOperationalWeapon) {
                 slot.holdingForSalvo = true
             }
         }
 
-        state.audioEvents.add(SimAudioEvent.SALVO_SYNC_CHARGE)
+        state.emitAudio(SimAudioEvent.SALVO_SYNC_CHARGE, side, fort.core.centerX)
         state.vfxEvents.add(VfxEvent.SalvoCharge(side))
         return true
     }
@@ -306,7 +316,8 @@ class BastionEngine(
 
         // 2. Spill remaining Emergency Patch burst across lowest-HP% damaged structures (including Core)
         while (healBudget > 0.5f) {
-            val nextIdx = findMostDamagedTarget(fort) ?: break
+            val nextIdx = findMostDamagedTargetIndex(fort)
+            if (nextIdx == NO_DAMAGED_TARGET) break
             val used = applyHealToTarget(fort, nextIdx, healBudget)
             if (used <= 0.01f) break
             healBudget -= used
@@ -317,13 +328,34 @@ class BastionEngine(
 
         fort.emergencyPatchCooldown = Tuning.EMERGENCY_PATCH_COOLDOWN_SECONDS
         fort.emergencyPatchUses++
-        state.audioEvents.add(SimAudioEvent.EMERGENCY_PATCH)
+        state.emitAudio(SimAudioEvent.EMERGENCY_PATCH, side, fort.core.centerX)
         return true
     }
 
     fun drainAudioEvents(out: MutableList<SimAudioEvent>) {
         out.addAll(state.audioEvents)
-        state.audioEvents.clear()
+        state.clearAudioEvents()
+    }
+
+    fun drainAudioCues(
+        outEvents: MutableList<SimAudioEvent>,
+        outSides: MutableList<Side>,
+        outXs: FloatArray,
+    ): Int {
+        val count = state.audioEvents.size
+        for (i in 0 until count) {
+            outEvents.add(state.audioEvents[i])
+            outSides.add(if (i < state.audioEventSides.size) state.audioEventSides[i] else Side.PLAYER)
+            if (i < outXs.size) {
+                outXs[i] = if (i < state.audioEventXCount && i < state.audioEventXs.size) {
+                    state.audioEventXs[i]
+                } else {
+                    Tuning.VIRTUAL_WIDTH * 0.5f
+                }
+            }
+        }
+        state.clearAudioEvents()
+        return count
     }
 
     fun drainVfxEvents(out: MutableList<VfxEvent>) {
@@ -398,7 +430,9 @@ class BastionEngine(
             fort.core.flashTimer = (fort.core.flashTimer - dt).coerceAtLeast(0f)
         }
 
-        for (slot in fort.slots) {
+        val slots = fort.slots
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.recoilTimer > 0f) slot.recoilTimer = (slot.recoilTimer - dt).coerceAtLeast(0f)
             if (slot.flashTimer > 0f) slot.flashTimer = (slot.flashTimer - dt).coerceAtLeast(0f)
             if (slot.flakCooldown > 0f) slot.flakCooldown = (slot.flakCooldown - dt).coerceAtLeast(0f)
@@ -418,7 +452,7 @@ class BastionEngine(
                     if (slot.moduleType == ModuleType.SHIELD_DOME) {
                         recalculateShieldCap(fort, addFreshShield = true, tierMult = slot.tierOutputMultiplier)
                     }
-                    state.audioEvents.add(SimAudioEvent.MODULE_READY)
+                    state.emitAudio(SimAudioEvent.MODULE_READY, fort.side, slot.placement.centerX)
                     state.vfxEvents.add(
                         VfxEvent.BuildComplete(
                             side = fort.side,
@@ -444,7 +478,7 @@ class BastionEngine(
                     if (type == ModuleType.SHIELD_DOME) {
                         recalculateShieldCap(fort, addFreshShield = true, tierMult = Tuning.UPGRADE_OUTPUT_MULTIPLIER - 1f)
                     }
-                    state.audioEvents.add(SimAudioEvent.MODULE_UPGRADE_READY)
+                    state.emitAudio(SimAudioEvent.MODULE_UPGRADE_READY, fort.side, slot.placement.centerX)
                     state.vfxEvents.add(
                         VfxEvent.BuildComplete(
                             side = fort.side,
@@ -461,13 +495,15 @@ class BastionEngine(
     private fun stepFortModules(fort: FortState, enemyFort: FortState, dt: Float) {
         val reloadRate = if (state.overdriveActive) Tuning.OVERDRIVE_RELOAD_MULTIPLIER else 1f
         val defenseEfficiency = if (state.overdriveActive) Tuning.OVERDRIVE_DEFENSE_ATTRITION else 1f
+        val slots = fort.slots
 
         // 1. Handle Salvo Sync 0.6s hold & simultaneous volley release
         if (fort.salvoSyncHoldTimer > 0f) {
             fort.salvoSyncHoldTimer = (fort.salvoSyncHoldTimer - dt).coerceAtLeast(0f)
             if (fort.salvoSyncHoldTimer <= 0f) {
                 var firedCount = 0
-                for (slot in fort.slots) {
+                for (i in 0 until slots.size) {
+                    val slot = slots[i]
                     if (slot.isOperationalWeapon) {
                         slot.holdingForSalvo = false
                         fireWeaponSlot(fort, slot, enemyFort)
@@ -475,7 +511,7 @@ class BastionEngine(
                     }
                 }
                 if (firedCount > 0) {
-                    state.audioEvents.add(SimAudioEvent.SALVO_SYNC_FIRE)
+                    state.emitAudio(SimAudioEvent.SALVO_SYNC_FIRE, fort.side, fort.core.centerX)
                     state.vfxEvents.add(VfxEvent.SalvoVolley(fort.side, firedCount))
                     state.screenShake = maxOf(state.screenShake, 3.5f)
                 }
@@ -486,7 +522,8 @@ class BastionEngine(
         var totalShieldRegen = 0f
         var totalRepairHeal = 0f
 
-        for (slot in fort.slots) {
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (!slot.isReady) continue
             val type = slot.moduleType ?: continue
 
@@ -530,8 +567,8 @@ class BastionEngine(
             }
             val leftover = repairAmount - healedPriority
             if (leftover > 0.001f) {
-                val fallbackIdx = findMostDamagedTarget(fort)
-                if (fallbackIdx != null) {
+                val fallbackIdx = findMostDamagedTargetIndex(fort)
+                if (fallbackIdx != NO_DAMAGED_TARGET) {
                     applyHealToTarget(fort, fallbackIdx, leftover, emitVfx = false)
                 }
             }
@@ -546,17 +583,19 @@ class BastionEngine(
         val resolvedTarget = resolveValidTarget(slot.targetIndex, enemyFort)
         slot.targetIndex = resolvedTarget
 
-        val (targetX, targetY) = enemyFort.targetPoint(resolvedTarget)
+        val targetX = enemyFort.targetX(resolvedTarget)
+        val targetY = enemyFort.targetY(resolvedTarget)
         val fromX = slot.placement.muzzleX
         val fromY = slot.placement.muzzleY
         val isMortar = type == ModuleType.LIGHT_MORTAR
 
-        val solution = BastionBallistics.solveArc(
+        BastionBallistics.solveArcInto(
             fromX = fromX,
             fromY = fromY,
             toX = targetX,
             toY = targetY,
             highArc = isMortar,
+            out = launchScratch,
         )
 
         val lateEscalationMult = if (state.elapsedSeconds > Tuning.LATE_OVERDRIVE_START_SECONDS) {
@@ -569,7 +608,28 @@ class BastionEngine(
         val splashDamage = if (isMortar) Tuning.MORTAR_SPLASH_DAMAGE * slot.tierOutputMultiplier * lateEscalationMult else 0f
         val kind = if (isMortar) ProjectileKind.MORTAR else ProjectileKind.CANNON
 
-        state.projectiles.add(
+        val proj = if (projectilePool.isNotEmpty()) {
+            projectilePool.removeAt(projectilePool.size - 1).apply {
+                reset(
+                    id = nextProjectileId++,
+                    owner = fort.side,
+                    sourceSlotIndex = slot.index,
+                    targetIndex = resolvedTarget,
+                    kind = kind,
+                    x = fromX,
+                    y = fromY,
+                    vx = launchScratch.vx,
+                    vy = launchScratch.vy,
+                    damage = damage,
+                    splashDamage = splashDamage,
+                    highArc = isMortar,
+                    bypassesFrontShield = isMortar,
+                    targetX = targetX,
+                    targetY = targetY,
+                    expectedFlightTime = launchScratch.flightTime,
+                )
+            }
+        } else {
             ProjectileState(
                 id = nextProjectileId++,
                 owner = fort.side,
@@ -578,70 +638,87 @@ class BastionEngine(
                 kind = kind,
                 x = fromX,
                 y = fromY,
-                vx = solution.vx,
-                vy = solution.vy,
+                vx = launchScratch.vx,
+                vy = launchScratch.vy,
                 damage = damage,
                 splashDamage = splashDamage,
                 highArc = isMortar,
                 bypassesFrontShield = isMortar,
                 targetX = targetX,
                 targetY = targetY,
-                expectedFlightTime = solution.flightTime,
-            ),
-        )
+                expectedFlightTime = launchScratch.flightTime,
+            )
+        }
+        state.projectiles.add(proj)
 
         slot.reloadTimer = baseReloadSeconds(type)
         slot.recoilTimer = 0.25f
         fort.shotsFired++
+        if (fort.side == Side.PLAYER) {
+            state.screenShake = maxOf(state.screenShake, if (isMortar) 1.0f else 0.7f)
+        }
 
-        state.audioEvents.add(if (isMortar) SimAudioEvent.MORTAR_FIRE else SimAudioEvent.CANNON_FIRE)
+        state.emitAudio(if (isMortar) SimAudioEvent.MORTAR_FIRE else SimAudioEvent.CANNON_FIRE, fort.side, fromX)
         state.vfxEvents.add(VfxEvent.MuzzleFlash(fort.side, fromX, fromY, kind))
     }
 
     private fun stepProjectiles(dt: Float) {
-        val iterator = state.projectiles.iterator()
-        while (iterator.hasNext()) {
-            val proj = iterator.next()
+        val projectiles = state.projectiles
+        for (i in projectiles.size - 1 downTo 0) {
+            val proj = projectiles[i]
             val attackerFort = state.fortOf(proj.owner)
             val defenderFort = state.fortOf(proj.owner.opponent())
 
-            when (val outcome = BastionBallistics.stepProjectile(proj, dt, defenderFort, state.overdriveActive)) {
-                is BastionBallistics.StepOutcome.InFlight -> Unit
+            BastionBallistics.stepProjectileInto(proj, dt, defenderFort, state.overdriveActive, stepScratch)
+            when (stepScratch.kind) {
+                BastionBallistics.StepResultKind.IN_FLIGHT -> Unit
 
-                is BastionBallistics.StepOutcome.ShieldBlocked -> {
+                BastionBallistics.StepResultKind.SHIELD_BLOCKED -> {
                     defenderFort.cannonHitsBlockedByShield++
                     val before = defenderFort.shieldBarrierHp
                     defenderFort.shieldBarrierHp = (before - proj.damage).coerceAtLeast(0f)
                     val broken = before > 0f && defenderFort.shieldBarrierHp <= 0f
-                    state.audioEvents.add(if (broken) SimAudioEvent.SHIELD_BREAK else SimAudioEvent.SHIELD_BLOCK)
-                    state.vfxEvents.add(VfxEvent.ShieldRipple(defenderFort.side, outcome.x, outcome.y, broken))
+                    state.emitAudio(
+                        if (broken) SimAudioEvent.SHIELD_BREAK else SimAudioEvent.SHIELD_BLOCK,
+                        defenderFort.side,
+                        stepScratch.x,
+                    )
+                    state.vfxEvents.add(VfxEvent.ShieldRipple(defenderFort.side, stepScratch.x, stepScratch.y, broken))
                     if (broken) state.screenShake = maxOf(state.screenShake, 4.0f)
-                    iterator.remove()
+                    recycleProjectileAt(i)
                 }
 
-                is BastionBallistics.StepOutcome.FlakIntercepted -> {
+                BastionBallistics.StepResultKind.FLAK_INTERCEPTED -> {
                     defenderFort.shellsInterceptedByUs++
-                    state.audioEvents.add(SimAudioEvent.FLAK_INTERCEPT)
+                    state.emitAudio(SimAudioEvent.FLAK_INTERCEPT, defenderFort.side, stepScratch.x)
                     state.vfxEvents.add(
                         VfxEvent.FlakPuffball(
                             side = defenderFort.side,
-                            x = outcome.x,
-                            y = outcome.y,
+                            x = stepScratch.x,
+                            y = stepScratch.y,
                             radius = Tuning.FLAK_INTERCEPT_RADIUS,
                         ),
                     )
-                    iterator.remove()
+                    recycleProjectileAt(i)
                 }
 
-                is BastionBallistics.StepOutcome.Impact -> {
-                    applyImpactDamage(attackerFort, defenderFort, proj, outcome.hitTargetIndex, outcome.x, outcome.y)
-                    iterator.remove()
+                BastionBallistics.StepResultKind.IMPACT -> {
+                    applyImpactDamage(attackerFort, defenderFort, proj, stepScratch.slotOrTargetIndex, stepScratch.x, stepScratch.y)
+                    recycleProjectileAt(i)
                 }
 
-                is BastionBallistics.StepOutcome.OutOfBounds -> {
-                    iterator.remove()
+                BastionBallistics.StepResultKind.OUT_OF_BOUNDS -> {
+                    recycleProjectileAt(i)
                 }
             }
+        }
+    }
+
+    private fun recycleProjectileAt(index: Int) {
+        val removed = state.projectiles.removeAt(index)
+        removed.active = false
+        if (projectilePool.size < 64) {
+            projectilePool.add(removed)
         }
     }
 
@@ -658,14 +735,23 @@ class BastionEngine(
 
         // Mortar splash damages adjacent live bays unless absorbed by an active Front Shield Dome
         if (proj.splashDamage > 0f) {
-            for (slot in defenderFort.slots) {
+            var splashShieldBroken = false
+            var splashShieldAbsorbed = false
+            val slots = defenderFort.slots
+            for (i in 0 until slots.size) {
+                val slot = slots[i]
                 if (slot.index == targetIndex || !slot.isAliveStructure) continue
                 val dist = hypot(slot.placement.centerX - impactX, slot.placement.centerY - impactY)
                 if (dist <= Tuning.MORTAR_SPLASH_RADIUS) {
                     if (defenderFort.hasActiveShieldBarrier()) {
-                        val absorbed = minOf(defenderFort.shieldBarrierHp, proj.splashDamage)
-                        defenderFort.shieldBarrierHp -= absorbed
+                        val beforeShield = defenderFort.shieldBarrierHp
+                        val absorbed = minOf(beforeShield, proj.splashDamage)
+                        defenderFort.shieldBarrierHp = (beforeShield - absorbed).coerceAtLeast(0f)
                         defenderFort.splashDamageBlockedByShield += absorbed
+                        if (absorbed > 0f) splashShieldAbsorbed = true
+                        if (beforeShield > 0f && defenderFort.shieldBarrierHp <= 0f) {
+                            splashShieldBroken = true
+                        }
                         val overflow = proj.splashDamage - absorbed
                         if (overflow > 0f) {
                             attackerFort.damageDealtToEnemy += dealDamageToTarget(defenderFort, slot.index, overflow)
@@ -675,9 +761,17 @@ class BastionEngine(
                     }
                 }
             }
+            if (splashShieldBroken) {
+                state.emitAudio(SimAudioEvent.SHIELD_BREAK, defenderFort.side, defenderFort.shieldX)
+                state.vfxEvents.add(VfxEvent.ShieldRipple(defenderFort.side, defenderFort.shieldX, impactY, broken = true))
+                state.screenShake = maxOf(state.screenShake, 4.0f)
+            } else if (splashShieldAbsorbed) {
+                state.emitAudio(SimAudioEvent.SHIELD_BLOCK, defenderFort.side, defenderFort.shieldX)
+                state.vfxEvents.add(VfxEvent.ShieldRipple(defenderFort.side, defenderFort.shieldX, impactY, broken = false))
+            }
         }
 
-        state.audioEvents.add(SimAudioEvent.SHELL_IMPACT)
+        state.emitAudio(SimAudioEvent.SHELL_IMPACT, defenderFort.side, impactX)
         state.vfxEvents.add(
             VfxEvent.ShellImpact(
                 x = impactX,
@@ -698,6 +792,7 @@ class BastionEngine(
             defenderFort.core.flashTimer = 0.16f
             if (prev > 0f && defenderFort.core.hp <= 0f) {
                 state.hitstopTimer = Tuning.HITSTOP_SECONDS
+                state.emitAudio(SimAudioEvent.MODULE_DESTROYED, defenderFort.side, defenderFort.core.centerX)
                 state.vfxEvents.add(
                     VfxEvent.RivetBurst(
                         side = defenderFort.side,
@@ -712,7 +807,7 @@ class BastionEngine(
 
         val slot = defenderFort.slots[targetIndex]
         if (!slot.isAliveStructure) {
-            // If target slot was just destroyed mid-flight, redirect impact to Core Reactor only if none alive
+            // Slot was already destroyed while shell was in flight; impact dissipates into rubble.
             return 0f
         }
 
@@ -727,11 +822,14 @@ class BastionEngine(
             slot.upgradeRemaining = 0f
             slot.holdingForSalvo = false
             slot.hp = 0f
+            if (defenderFort.repairPrioritySlot == targetIndex) {
+                defenderFort.repairPrioritySlot = null
+            }
             if (wasShield) {
                 recalculateShieldCap(defenderFort)
             }
             state.hitstopTimer = Tuning.HITSTOP_SECONDS
-            state.audioEvents.add(SimAudioEvent.MODULE_DESTROYED)
+            state.emitAudio(SimAudioEvent.MODULE_DESTROYED, defenderFort.side, slot.placement.centerX)
             state.vfxEvents.add(
                 VfxEvent.RivetBurst(
                     side = defenderFort.side,
@@ -753,11 +851,11 @@ class BastionEngine(
         if (rivalDead && !playerDead) {
             state.winner = Side.PLAYER
             state.phase = GamePhase.VICTORY
-            state.audioEvents.add(SimAudioEvent.VICTORY)
+            state.emitAudio(SimAudioEvent.VICTORY, Side.PLAYER, Tuning.VIRTUAL_WIDTH * 0.5f)
         } else if (playerDead && !rivalDead) {
             state.winner = Side.RIVAL
             state.phase = GamePhase.DEFEAT
-            state.audioEvents.add(SimAudioEvent.DEFEAT)
+            state.emitAudio(SimAudioEvent.DEFEAT, Side.PLAYER, Tuning.VIRTUAL_WIDTH * 0.5f)
         } else {
             // Simultaneous exact-tick Core destruction: tie-break by damage dealt, then player advantage
             val winner = if (state.playerFort.damageDealtToEnemy >= state.rivalFort.damageDealtToEnemy) {
@@ -767,7 +865,11 @@ class BastionEngine(
             }
             state.winner = winner
             state.phase = if (winner == Side.PLAYER) GamePhase.VICTORY else GamePhase.DEFEAT
-            state.audioEvents.add(if (winner == Side.PLAYER) SimAudioEvent.VICTORY else SimAudioEvent.DEFEAT)
+            state.emitAudio(
+                if (winner == Side.PLAYER) SimAudioEvent.VICTORY else SimAudioEvent.DEFEAT,
+                Side.PLAYER,
+                Tuning.VIRTUAL_WIDTH * 0.5f,
+            )
         }
     }
 
@@ -803,15 +905,17 @@ class BastionEngine(
         return healed
     }
 
-    private fun findMostDamagedTarget(fort: FortState): Int? {
-        var bestIdx: Int? = null
+    private fun findMostDamagedTargetIndex(fort: FortState): Int {
+        var bestIdx = NO_DAMAGED_TARGET
         var lowestRatio = 0.9999f
 
         if (!fort.core.isDestroyed && fort.core.hpRatio < lowestRatio) {
             lowestRatio = fort.core.hpRatio
             bestIdx = TargetIndices.CORE_REACTOR
         }
-        for (slot in fort.slots) {
+        val slots = fort.slots
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.isAliveStructure && slot.hpRatio < lowestRatio) {
                 lowestRatio = slot.hpRatio
                 bestIdx = slot.index
@@ -826,7 +930,9 @@ class BastionEngine(
         tierMult: Float = 1f,
     ) {
         var cap = 0f
-        for (slot in fort.slots) {
+        val slots = fort.slots
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.isReady && slot.moduleType == ModuleType.SHIELD_DOME) {
                 cap += Tuning.SHIELD_BARRIER_HP * slot.tierOutputMultiplier
             }
@@ -844,30 +950,41 @@ class BastionEngine(
 
     private fun resolveValidTarget(currentTarget: Int, enemyFort: FortState): Int {
         if (currentTarget == TargetIndices.CORE_REACTOR) return TargetIndices.CORE_REACTOR
-        if (currentTarget in enemyFort.slots.indices && enemyFort.slots[currentTarget].isAliveStructure) {
+        val slots = enemyFort.slots
+        if (currentTarget in slots.indices && slots[currentTarget].isAliveStructure) {
             return currentTarget
         }
         // Fallback to any live enemy module (prefer weapons/dynamos), otherwise enemy Core Reactor
-        val livePriority = enemyFort.slots.firstOrNull {
-            it.isAliveStructure && (it.moduleType?.isWeapon == true || it.moduleType == ModuleType.SUPPLY_DYNAMO)
-        } ?: enemyFort.slots.firstOrNull { it.isAliveStructure }
-        return livePriority?.index ?: TargetIndices.CORE_REACTOR
+        var fallback = TargetIndices.CORE_REACTOR
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (!slot.isAliveStructure) continue
+            if (slot.moduleType?.isWeapon == true || slot.moduleType == ModuleType.SUPPLY_DYNAMO) {
+                return slot.index
+            }
+            if (fallback == TargetIndices.CORE_REACTOR) {
+                fallback = slot.index
+            }
+        }
+        return fallback
     }
 
     private fun defaultTargetFor(enemySide: Side, weaponType: ModuleType): Int {
         val enemyFort = state.fortOf(enemySide)
-        if (weaponType == ModuleType.LIGHT_MORTAR) {
-            val shieldOrDynamo = enemyFort.slots.firstOrNull {
-                it.isAliveStructure && (it.moduleType == ModuleType.SHIELD_DOME || it.moduleType == ModuleType.SUPPLY_DYNAMO)
+        val slots = enemyFort.slots
+        var firstAlive = TargetIndices.CORE_REACTOR
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
+            if (!slot.isAliveStructure) continue
+            if (firstAlive == TargetIndices.CORE_REACTOR) firstAlive = slot.index
+            val t = slot.moduleType
+            if (weaponType == ModuleType.LIGHT_MORTAR) {
+                if (t == ModuleType.SHIELD_DOME || t == ModuleType.SUPPLY_DYNAMO) return slot.index
+            } else {
+                if (t == ModuleType.FLAK_TURRET || t?.isWeapon == true) return slot.index
             }
-            if (shieldOrDynamo != null) return shieldOrDynamo.index
-        } else {
-            val flakOrWeapon = enemyFort.slots.firstOrNull {
-                it.isAliveStructure && (it.moduleType == ModuleType.FLAK_TURRET || it.moduleType?.isWeapon == true)
-            }
-            if (flakOrWeapon != null) return flakOrWeapon.index
         }
-        return enemyFort.slots.firstOrNull { it.isAliveStructure }?.index ?: TargetIndices.CORE_REACTOR
+        return firstAlive
     }
 
     private fun clearSlotToEmpty(slot: FortSlot) {
@@ -891,5 +1008,9 @@ class BastionEngine(
         ModuleType.LIGHT_MORTAR -> Tuning.MORTAR_RELOAD_SECONDS
         ModuleType.DIRECT_CANNON -> Tuning.CANNON_RELOAD_SECONDS
         else -> 0f
+    }
+
+    companion object {
+        private const val NO_DAMAGED_TARGET = Int.MIN_VALUE
     }
 }

@@ -9,6 +9,7 @@ import com.happypuppy.bastionsalvo.HapticKind
 import com.happypuppy.bastionsalvo.NoOpHapticDriver
 import com.happypuppy.bastionsalvo.sim.BastionSettings
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimAudioEvent
 import com.happypuppy.bastionsalvo.sim.Tuning
 
@@ -77,6 +78,9 @@ class BastionAudioController(
         sfxEnabled = settings.sfxEnabled
         musicEnabled = settings.musicEnabled
         hapticsEnabled = settings.hapticsEnabled
+        if (!sfxEnabled) {
+            stopAllSounds()
+        }
         if (!musicEnabled) {
             stopMusic()
         }
@@ -85,10 +89,6 @@ class BastionAudioController(
     fun playUiClick() {
         playSfx(SfxKey.UI_CLICK, volume = 0.72f, pan = 0f, pitchJitter = 0.03f)
         triggerHaptic(HapticKind.UI_TAP)
-    }
-
-    fun playRepairRatchet(worldX: Float = Tuning.VIRTUAL_WIDTH * 0.5f) {
-        playSfx(SfxKey.REPAIR_RATCHET, volume = 0.65f, pan = worldXToPan(worldX), pitchJitter = 0.05f)
     }
 
     /**
@@ -133,27 +133,51 @@ class BastionAudioController(
     }
 
     /**
+     * Consumes a batch of spatial simulation audio cues with zero allocations.
+     */
+    fun onCues(
+        events: List<SimAudioEvent>,
+        sides: List<Side>,
+        worldXs: FloatArray,
+        count: Int,
+    ) {
+        if (disposed) return
+        val n = minOf(count, events.size)
+        for (i in 0 until n) {
+            val side = if (i < sides.size) sides[i] else Side.PLAYER
+            val x = if (i < worldXs.size) worldXs[i] else Tuning.VIRTUAL_WIDTH * 0.5f
+            handleCue(events[i], side, x)
+        }
+    }
+
+    /**
      * Consumes a batch of simulation audio events with zero allocations.
      */
     fun onEvents(events: List<SimAudioEvent>, lastEventWorldX: Float = Tuning.VIRTUAL_WIDTH * 0.5f) {
         if (disposed) return
         val count = events.size
         for (i in 0 until count) {
-            handleEvent(events[i], lastEventWorldX)
+            handleCue(events[i], Side.PLAYER, lastEventWorldX)
         }
     }
 
     fun handleEvent(event: SimAudioEvent, worldX: Float = Tuning.VIRTUAL_WIDTH * 0.5f) {
+        handleCue(event, Side.PLAYER, worldX)
+    }
+
+    fun handleCue(event: SimAudioEvent, side: Side, worldX: Float) {
         if (disposed) return
         val pan = worldXToPan(worldX)
+        val isPlayer = side == Side.PLAYER
+        val sideGain = if (isPlayer) 1.0f else RIVAL_SIDE_GAIN
         when (event) {
             SimAudioEvent.MORTAR_FIRE -> {
-                playSfx(SfxKey.MORTAR_THUMP, volume = 0.90f, pan = pan, pitchJitter = 0.06f)
-                triggerHaptic(HapticKind.CANNON_FIRE)
+                playSfx(SfxKey.MORTAR_THUMP, volume = 0.90f * sideGain, pan = pan, pitchJitter = 0.06f)
+                if (isPlayer) triggerHaptic(HapticKind.CANNON_FIRE)
             }
             SimAudioEvent.CANNON_FIRE -> {
-                playSfx(SfxKey.CANNON_SNAP, volume = 0.88f, pan = pan, pitchJitter = 0.05f)
-                triggerHaptic(HapticKind.CANNON_FIRE)
+                playSfx(SfxKey.CANNON_SNAP, volume = 0.88f * sideGain, pan = pan, pitchJitter = 0.05f)
+                if (isPlayer) triggerHaptic(HapticKind.CANNON_FIRE)
             }
             SimAudioEvent.SHELL_IMPACT -> {
                 playSfx(SfxKey.SHELL_IMPACT, volume = 0.92f, pan = pan, pitchJitter = 0.07f)
@@ -164,44 +188,49 @@ class BastionAudioController(
             SimAudioEvent.SHIELD_BREAK -> {
                 playSfx(SfxKey.SHIELD_BREAK, volume = 0.95f, pan = pan, pitchJitter = 0.04f)
                 duckMusic(0.55f)
+                if (isPlayer) triggerHaptic(HapticKind.SALVO_SYNC)
             }
             SimAudioEvent.FLAK_INTERCEPT -> {
-                playSfx(SfxKey.FLAK_POP, volume = 0.86f, pan = pan, pitchJitter = 0.08f)
-                triggerHaptic(HapticKind.FLAK_INTERCEPT)
+                playSfx(SfxKey.FLAK_POP, volume = 0.86f * sideGain, pan = pan, pitchJitter = 0.08f)
+                if (isPlayer) triggerHaptic(HapticKind.FLAK_INTERCEPT)
             }
             SimAudioEvent.MODULE_BUILD_START -> {
-                playSfx(SfxKey.BUILD_HAMMER, volume = 0.84f, pan = pan, pitchJitter = 0.05f)
+                playSfx(SfxKey.BUILD_HAMMER, volume = 0.84f * sideGain, pan = pan, pitchJitter = 0.05f)
             }
             SimAudioEvent.MODULE_READY -> {
-                playSfx(SfxKey.MODULE_READY, volume = 0.82f, pan = pan, pitchJitter = 0.03f)
-                triggerHaptic(HapticKind.BUILD_COMPLETE)
+                playSfx(SfxKey.MODULE_READY, volume = 0.82f * sideGain, pan = pan, pitchJitter = 0.03f)
+                if (isPlayer) triggerHaptic(HapticKind.BUILD_COMPLETE)
             }
             SimAudioEvent.MODULE_UPGRADE_READY -> {
-                playSfx(SfxKey.UPGRADE_READY, volume = 0.90f, pan = pan, pitchJitter = 0.02f)
-                triggerHaptic(HapticKind.BUILD_COMPLETE)
+                playSfx(SfxKey.UPGRADE_READY, volume = 0.90f * sideGain, pan = pan, pitchJitter = 0.02f)
+                if (isPlayer) triggerHaptic(HapticKind.BUILD_COMPLETE)
             }
             SimAudioEvent.MODULE_DESTROYED -> {
                 playSfx(SfxKey.CORE_BREACH, volume = 0.96f, pan = pan, pitchJitter = 0.05f)
                 duckMusic(0.45f)
-            }
-            SimAudioEvent.MODULE_SCRAPPED -> {
-                playSfx(SfxKey.MODULE_SCRAP, volume = 0.78f, pan = pan, pitchJitter = 0.04f)
-            }
-            SimAudioEvent.SALVO_SYNC_CHARGE -> {
-                playSfx(SfxKey.SALVO_HORN, volume = 0.90f, pan = 0f, pitchJitter = 0.02f)
-                duckMusic(0.55f)
                 triggerHaptic(HapticKind.SALVO_SYNC)
             }
+            SimAudioEvent.MODULE_SCRAPPED -> {
+                playSfx(SfxKey.MODULE_SCRAP, volume = 0.78f * sideGain, pan = pan, pitchJitter = 0.04f)
+                if (isPlayer) triggerHaptic(HapticKind.UI_TAP)
+            }
+            SimAudioEvent.SALVO_SYNC_CHARGE -> {
+                playSfx(SfxKey.SALVO_HORN, volume = 0.90f * sideGain, pan = pan * 0.5f, pitchJitter = 0.02f)
+                duckMusic(0.55f)
+                if (isPlayer) triggerHaptic(HapticKind.SALVO_SYNC)
+            }
             SimAudioEvent.SALVO_SYNC_FIRE -> {
-                playSfx(SfxKey.SALVO_VOLLEY, volume = 0.96f, pan = 0f, pitchJitter = 0.04f)
+                playSfx(SfxKey.SALVO_VOLLEY, volume = 0.96f * sideGain, pan = pan * 0.5f, pitchJitter = 0.04f)
                 duckMusic(0.45f)
             }
             SimAudioEvent.EMERGENCY_PATCH -> {
-                playSfx(SfxKey.REPAIR_RATCHET, volume = 0.88f, pan = pan, pitchJitter = 0.04f)
+                playSfx(SfxKey.REPAIR_RATCHET, volume = 0.88f * sideGain, pan = pan, pitchJitter = 0.04f)
+                if (isPlayer) triggerHaptic(HapticKind.BUILD_COMPLETE)
             }
             SimAudioEvent.OVERDRIVE_START -> {
                 playSfx(SfxKey.OVERDRIVE_HORN, volume = 0.92f, pan = 0f, pitchJitter = 0f)
                 duckMusic(0.48f)
+                triggerHaptic(HapticKind.SALVO_SYNC)
             }
             SimAudioEvent.VICTORY -> {
                 stopMusic()
@@ -239,6 +268,7 @@ class BastionAudioController(
     }
 
     fun stopMusic() {
+        musicDuckFactor = 1.0f
         skirmishMusic?.let { m ->
             if (m.isPlaying) {
                 m.stop()
@@ -302,6 +332,7 @@ class BastionAudioController(
         const val SKIRMISH_MUSIC_PATH = "music/skirmish_loop.wav"
         private const val BASE_MUSIC_VOLUME = 0.38f
         private const val MENU_MUSIC_VOLUME = 0.24f
+        private const val RIVAL_SIDE_GAIN = 0.82f
         private const val DUCK_RECOVERY_PER_SEC = 0.85f
         private const val DEFAULT_SFX_COOLDOWN_NS = 55_000_000L
     }

@@ -56,12 +56,13 @@ class GameRepository(
 
         if (won) {
             val earnedStars = computeStars(durationSeconds)
+            val safeDuration = if (durationSeconds.isFinite()) durationSeconds.coerceAtLeast(1f) else 1f
             val prevStars = stars[commander] ?: 0
             if (earnedStars > prevStars) {
                 stars[commander] = earnedStars
             }
 
-            val roundedSec = durationSeconds.roundToInt().coerceAtLeast(1)
+            val roundedSec = safeDuration.roundToInt().coerceAtLeast(1)
             val prevBest = bestTimes[commander]
             if (prevBest == null || roundedSec < prevBest) {
                 bestTimes[commander] = roundedSec
@@ -98,10 +99,13 @@ class GameRepository(
     companion object {
         const val SAVE_KEY = "bastion_salvo_save_v1"
 
-        fun computeStars(durationSeconds: Float): Int = when {
-            durationSeconds <= Tuning.OVERDRIVE_START_SECONDS + 30f -> 3
-            durationSeconds <= Tuning.TARGET_MATCH_MAX_SECONDS -> 2
-            else -> 1
+        fun computeStars(durationSeconds: Float): Int {
+            if (!durationSeconds.isFinite()) return 1
+            return when {
+                durationSeconds <= Tuning.OVERDRIVE_START_SECONDS + 30f -> 3
+                durationSeconds <= Tuning.TARGET_MATCH_MAX_SECONDS -> 2
+                else -> 1
+            }
         }
     }
 }

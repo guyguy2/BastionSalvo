@@ -44,8 +44,20 @@ class R8AndEdgeToEdgeGuardTest {
             launcherKt.contains("safeHorizontalInsetsPxProvider"),
         )
         assertTrue(
+            "AndroidLauncher must pass zero-alloc safeInsetsPxReader into PlatformBridge",
+            launcherKt.contains("safeInsetsPxReader"),
+        )
+        assertTrue(
             "AndroidLauncher must read insets.left and insets.right",
             launcherKt.contains("insets.left") && launcherKt.contains("insets.right"),
+        )
+        assertTrue(
+            "AndroidLauncher must register API 33+ OnBackInvokedCallback",
+            launcherKt.contains("OnBackInvokedCallback") && launcherKt.contains("onBackInvokedDispatcher"),
+        )
+        assertTrue(
+            "AndroidLauncher must check system ANIMATOR_DURATION_SCALE",
+            launcherKt.contains("ANIMATOR_DURATION_SCALE"),
         )
     }
 
@@ -56,6 +68,10 @@ class R8AndEdgeToEdgeGuardTest {
             "app/build.gradle.kts must enforce targetSdk >= 36",
             gradleKts.contains("minPlayTargetSdk = 36") || gradleKts.contains("targetSdk = 36"),
         )
+        assertTrue("Release build must enable R8 minify", gradleKts.contains("isMinifyEnabled = true"))
+        assertTrue("Release build must enable resource shrinking", gradleKts.contains("isShrinkResources = true"))
+        assertTrue("Release build must emit SYMBOL_TABLE native symbols", gradleKts.contains("debugSymbolLevel = \"SYMBOL_TABLE\""))
+        assertTrue("Packaging must set useLegacyPackaging = false for 16 KB alignment", gradleKts.contains("useLegacyPackaging = false"))
     }
 
     @Test

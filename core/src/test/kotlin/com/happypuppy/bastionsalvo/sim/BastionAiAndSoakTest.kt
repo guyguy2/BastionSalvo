@@ -190,6 +190,20 @@ class BastionAiAndSoakTest {
         assertTrue("Shield Dome blocks must actively occur in soak matches", totalShieldBlocks > 0)
         assertTrue("Salvo Sync must be actively used by AI commanders", totalSalvoSyncs > 0)
 
+        // Verify smooth non-decreasing progression across all 6 rival commanders (zero tier-4 spike)
+        val rates = commanders.map { cmd ->
+            val g = (gamesByCommander[cmd] ?: 1).coerceAtLeast(1)
+            (winsByCommander[cmd] ?: 0).toDouble() / g.toDouble()
+        }
+        for (i in 0 until rates.size - 1) {
+            assertTrue(
+                "Tier ${i + 2} (${commanders[i + 1].displayName}=${"%.1f".format(rates[i + 1] * 100)}%) " +
+                    "must not drop below Tier ${i + 1} (${commanders[i].displayName}=${"%.1f".format(rates[i] * 100)}%)",
+                rates[i + 1] >= rates[i] - 0.03,
+            )
+        }
+        assertTrue("Grand Marshal should stay below unbeatable 95% ceiling", rates.last() <= 0.95)
+
         // Verify higher-tier Grand Marshal outperforms beginner Cadet over a 20-match head-to-head
         var marshalWins = 0
         for (i in 0 until 20) {

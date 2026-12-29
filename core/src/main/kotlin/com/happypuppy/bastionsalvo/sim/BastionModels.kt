@@ -322,18 +322,38 @@ data class FortState(
 ) {
     val shieldX: Float get() = FortLayout.shieldXFor(side)
 
-    fun countReady(type: ModuleType): Int = slots.count { it.isReady && it.moduleType == type }
+    fun countReady(type: ModuleType): Int {
+        var count = 0
+        for (i in 0 until slots.size) {
+            val s = slots[i]
+            if (s.isReady && s.moduleType == type) count++
+        }
+        return count
+    }
 
-    fun countPlannedOrReady(type: ModuleType): Int =
-        slots.count { (it.state == SlotState.READY || it.state == SlotState.BUILDING) && it.moduleType == type }
+    fun countPlannedOrReady(type: ModuleType): Int {
+        var count = 0
+        for (i in 0 until slots.size) {
+            val s = slots[i]
+            if ((s.state == SlotState.READY || s.state == SlotState.BUILDING) && s.moduleType == type) count++
+        }
+        return count
+    }
 
-    fun readyWeaponCount(): Int = slots.count { it.isOperationalWeapon }
+    fun readyWeaponCount(): Int {
+        var count = 0
+        for (i in 0 until slots.size) {
+            if (slots[i].isOperationalWeapon) count++
+        }
+        return count
+    }
 
     fun hasActiveShieldBarrier(): Boolean = shieldBarrierHp > 0f && countReady(ModuleType.SHIELD_DOME) > 0
 
     fun dynamoBonusMultiplier(): Float {
         var bonus = 0f
-        for (slot in slots) {
+        for (i in 0 until slots.size) {
+            val slot = slots[i]
             if (slot.isReady && slot.moduleType == ModuleType.SUPPLY_DYNAMO) {
                 bonus += Tuning.DYNAMO_INCOME_BONUS * slot.tierOutputMultiplier
             }
@@ -351,35 +371,81 @@ data class FortState(
         return Tuning.BASE_POWER_PER_SEC * dynamoBonusMultiplier() * overdrive
     }
 
-    fun targetPoint(targetIndex: Int): Pair<Float, Float> {
+    fun targetX(targetIndex: Int): Float {
         if (targetIndex == TargetIndices.CORE_REACTOR || targetIndex !in slots.indices) {
-            return core.centerX to core.centerY
+            return core.centerX
         }
-        val p = slots[targetIndex].placement
-        return p.centerX to p.centerY
+        return slots[targetIndex].placement.centerX
     }
+
+    fun targetY(targetIndex: Int): Float {
+        if (targetIndex == TargetIndices.CORE_REACTOR || targetIndex !in slots.indices) {
+            return core.centerY
+        }
+        return slots[targetIndex].placement.centerY
+    }
+
+    fun targetPoint(targetIndex: Int): Pair<Float, Float> = targetX(targetIndex) to targetY(targetIndex)
 }
 
-data class ProjectileState(
-    val id: Int,
-    val owner: Side,
-    val sourceSlotIndex: Int,
-    val targetIndex: Int,
-    val kind: ProjectileKind,
+class ProjectileState(
+    var id: Int,
+    var owner: Side,
+    var sourceSlotIndex: Int,
+    var targetIndex: Int,
+    var kind: ProjectileKind,
     var x: Float,
     var y: Float,
     var vx: Float,
     var vy: Float,
-    val damage: Float,
-    val splashDamage: Float,
-    val highArc: Boolean,
-    val bypassesFrontShield: Boolean,
-    val targetX: Float,
-    val targetY: Float,
-    val expectedFlightTime: Float,
+    var damage: Float,
+    var splashDamage: Float,
+    var highArc: Boolean,
+    var bypassesFrontShield: Boolean,
+    var targetX: Float,
+    var targetY: Float,
+    var expectedFlightTime: Float,
     var age: Float = 0f,
     var active: Boolean = true,
 ) {
+    fun reset(
+        id: Int,
+        owner: Side,
+        sourceSlotIndex: Int,
+        targetIndex: Int,
+        kind: ProjectileKind,
+        x: Float,
+        y: Float,
+        vx: Float,
+        vy: Float,
+        damage: Float,
+        splashDamage: Float,
+        highArc: Boolean,
+        bypassesFrontShield: Boolean,
+        targetX: Float,
+        targetY: Float,
+        expectedFlightTime: Float,
+    ) {
+        this.id = id
+        this.owner = owner
+        this.sourceSlotIndex = sourceSlotIndex
+        this.targetIndex = targetIndex
+        this.kind = kind
+        this.x = x
+        this.y = y
+        this.vx = vx
+        this.vy = vy
+        this.damage = damage
+        this.splashDamage = splashDamage
+        this.highArc = highArc
+        this.bypassesFrontShield = bypassesFrontShield
+        this.targetX = targetX
+        this.targetY = targetY
+        this.expectedFlightTime = expectedFlightTime
+        this.age = 0f
+        this.active = true
+    }
+
     fun speedSq(): Float = vx * vx + vy * vy
 }
 
@@ -437,9 +503,31 @@ data class BastionMatchState(
     val rivalFort: FortState,
     val projectiles: MutableList<ProjectileState> = ArrayList(32),
     val audioEvents: MutableList<SimAudioEvent> = ArrayList(32),
+    val audioEventSides: MutableList<Side> = ArrayList(32),
+    val audioEventXs: FloatArray = FloatArray(AUDIO_EVENT_CAPACITY),
+    var audioEventXCount: Int = 0,
     val vfxEvents: MutableList<VfxEvent> = ArrayList(32),
 ) {
     fun fortOf(side: Side): FortState = if (side == Side.PLAYER) playerFort else rivalFort
+
+    fun emitAudio(event: SimAudioEvent, side: Side, worldX: Float) {
+        audioEvents.add(event)
+        audioEventSides.add(side)
+        if (audioEventXCount < audioEventXs.size) {
+            audioEventXs[audioEventXCount] = worldX
+        }
+        audioEventXCount++
+    }
+
+    fun clearAudioEvents() {
+        audioEvents.clear()
+        audioEventSides.clear()
+        audioEventXCount = 0
+    }
+
+    companion object {
+        const val AUDIO_EVENT_CAPACITY = 128
+    }
 }
 
 data class BastionSettings(

@@ -759,24 +759,28 @@ object BastionUiLayout {
         val closeX = HitRect(card.x + card.w - 60f, card.y + card.h - 60f, 48f, 48f)
         val cx = card.centerX
         val trustW = (card.w - 72f).coerceAtLeast(320f)
-        val trustPill = HitRect(cx - trustW * 0.5f, card.y + 218f, trustW, 34f)
+        val done = HitRect(cx - 112f, card.y + 20f, 224f, 54f)
+        val footerY = done.y + done.h + 26f
         val linkW = (trustW - 12f) * 0.5f
-        val rate = HitRect(trustPill.x, card.y + 144f, linkW, 54f)
-        val privacy = HitRect(rate.x + linkW + 12f, card.y + 144f, linkW, 54f)
-        val done = HitRect(cx - 112f, card.y + 22f, 224f, 54f)
+        val rate = HitRect(cx - trustW * 0.5f, footerY + 22f, linkW, 54f)
+        val privacy = HitRect(rate.x + linkW + 12f, rate.y, linkW, 54f)
+        val trustPill = HitRect(rate.x, rate.y + rate.h + 16f, trustW, 34f)
+        val topAnchor = card.y + card.h - 22f
+        val logoH = (topAnchor - (trustPill.y + trustPill.h + 92f)).coerceIn(48f, 74f)
+        val logoBottomY = topAnchor - logoH
 
         return AboutGeometry(
             card = card,
             closeX = closeX,
-            logoBottomY = card.y + 356f,
-            logoH = 74f,
-            appNameY = card.y + 332f,
-            versionY = card.y + 298f,
-            taglineY = card.y + 269f,
+            logoBottomY = logoBottomY,
+            logoH = logoH,
+            appNameY = logoBottomY - 22f,
+            versionY = logoBottomY - 52f,
+            taglineY = logoBottomY - 78f,
             trustPill = trustPill,
             rate = rate,
             privacy = privacy,
-            footerY = card.y + 108f,
+            footerY = footerY,
             done = done,
         )
     }

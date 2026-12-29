@@ -20,9 +20,11 @@ import com.happypuppy.bastionsalvo.render.BastionRenderHints
 import com.happypuppy.bastionsalvo.render.BastionSprites
 import com.happypuppy.bastionsalvo.render.BastionWorldRenderer
 import com.happypuppy.bastionsalvo.sim.BastionEngine
+import com.happypuppy.bastionsalvo.sim.BastionMatchState
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimAudioEvent
 import com.happypuppy.bastionsalvo.sim.SimSpeed
 import com.happypuppy.bastionsalvo.sim.Tuning
@@ -91,13 +93,32 @@ class BastionSalvoGdxGame(
     private val renderHints = BastionRenderHints()
     private val touchPoint = Vector2()
     private val audioEventsBuffer = ArrayList<SimAudioEvent>(32)
+    private val audioSidesBuffer = ArrayList<Side>(32)
+    private val audioXsBuffer = FloatArray(BastionMatchState.AUDIO_EVENT_CAPACITY)
     private val vfxEventsBuffer = ArrayList<VfxEvent>(32)
+    private val safeInsetsPxBuffer = FloatArray(4)
+
+    // Pre-allocated primitive safe insets in virtual world units (zero per-frame allocations).
+    private var safeTopWorld = 0f
+    private var safeBottomWorld = 0f
+    private var safeLeftWorld = 0f
+    private var safeRightWorld = 0f
 
     private var notifiedFirstFrame = false
     private var lifecyclePaused = false
     private var matchEndRecorded = false
     private var matchSeedCounter = 1001L
     private var systemReducedMotion = false
+    private var visualHitstopTimer = 0f
+    private var preMuteSfxEnabled = true
+    private var preMuteMusicEnabled = true
+
+    /**
+     * Thread-safe snapshot consulted by `AndroidLauncher`'s API 33+ `OnBackInvokedCallback`.
+     */
+    @Volatile
+    var shouldInterceptSystemBack: Boolean = true
+        private set
 
     override fun create() {
         viewport = ExtendViewport(Tuning.VIRTUAL_WIDTH, Tuning.VIRTUAL_HEIGHT)
@@ -137,30 +158,47 @@ class BastionSalvoGdxGame(
 
         val defaultUnlocked = CommanderId.entries[save.unlockedCommanderIndex.coerceIn(0, CommanderId.entries.size - 1)]
         inputController.uiState.selectedCommander = defaultUnlocked
+        updateBackInterceptionFlag()
 
         Gdx.input.setCatchKey(Input.Keys.BACK, true)
         Gdx.input.inputProcessor = createInputProcessor()
     }
 
+    /**
+     * Invoked on the GL thread from `AndroidLauncher` (API 33+ predictive back or hardware Back).
+     */
+    fun handleSystemBack() {
+        val actions = inputController.onBackPressed(engine, splash)
+        handleActions(actions)
+        updateBackInterceptionFlag()
+    }
+
+    private fun updateBackInterceptionFlag() {
+        shouldInterceptSystemBack = splash.isActive ||
+            inputController.uiState.overlay != ActiveOverlay.NONE ||
+            engine.state.phase != GamePhase.TITLE
+    }
+
     private fun createInputProcessor(): InputAdapter = object : InputAdapter() {
         override fun touchDown(screenX: Int, screenY: Int, pointer: Int, button: Int): Boolean {
             viewport.unproject(touchPoint.set(screenX.toFloat(), screenY.toFloat()))
-            val (safeTop, safeBottom, safeLeft, safeRight) = readSafeInsetsWorld()
+            refreshSafeInsetsWorld()
             val actions = inputController.onTouchDown(
                 pointerId = pointer,
                 worldX = touchPoint.x,
                 worldY = touchPoint.y,
                 worldW = viewport.worldWidth,
                 worldH = viewport.worldHeight,
-                safeTop = safeTop,
-                safeBottom = safeBottom,
-                safeLeft = safeLeft,
-                safeRight = safeRight,
+                safeTop = safeTopWorld,
+                safeBottom = safeBottomWorld,
+                safeLeft = safeLeftWorld,
+                safeRight = safeRightWorld,
                 engine = engine,
                 save = save,
                 splash = splash,
             )
             handleActions(actions)
+            updateBackInterceptionFlag()
             return true
         }
 
@@ -173,17 +211,21 @@ class BastionSalvoGdxGame(
             viewport.unproject(touchPoint.set(screenX.toFloat(), screenY.toFloat()))
             val actions = inputController.onTouchUp(pointer, touchPoint.x, touchPoint.y, engine, splash)
             handleActions(actions)
+            updateBackInterceptionFlag()
             return true
         }
 
         override fun keyDown(keycode: Int): Boolean {
             if (keycode == Input.Keys.BACK || keycode == Input.Keys.ESCAPE) {
-                handleActions(inputController.onBackPressed(engine, splash))
+                val actions = inputController.onBackPressed(engine, splash)
+                handleActions(actions)
+                updateBackInterceptionFlag()
                 return true
             }
             if (splash.isActive && (keycode == Input.Keys.ENTER || keycode == Input.Keys.SPACE)) {
                 splash.skip()
                 audioController.playUiClick()
+                updateBackInterceptionFlag()
                 return true
             }
             return false
@@ -195,14 +237,16 @@ class BastionSalvoGdxGame(
             when (val action = actions[i]) {
                 BastionUiAction.PlayUiClick -> audioController.playUiClick()
                 BastionUiAction.TargetLockedFeedback -> audioController.playUiClick()
-                BastionUiAction.BuildFeedback -> audioController.playUiClick()
-                BastionUiAction.ScrapFeedback -> audioController.playUiClick()
+                // Engine commands emit domain SFX (`MODULE_BUILD_START`, `MODULE_SCRAPPED`) directly.
+                BastionUiAction.BuildFeedback,
+                BastionUiAction.ScrapFeedback,
+                -> Unit
 
                 is BastionUiAction.StartMatch -> startPlayerMatch(action.commander)
 
                 BastionUiAction.OpenRivalSelect -> {
                     inputController.uiState.clearSelection()
-                    inputController.dragState.reset()
+                    inputController.resetTransientInput()
                     engine.setPhase(GamePhase.RIVAL_SELECT)
                 }
 
@@ -210,7 +254,7 @@ class BastionSalvoGdxGame(
 
                 BastionUiAction.ReturnToTitle -> {
                     inputController.uiState.clearSelection()
-                    inputController.dragState.reset()
+                    inputController.resetTransientInput()
                     inputController.uiState.overlay = ActiveOverlay.NONE
                     engine.setPhase(GamePhase.TITLE)
                 }
@@ -219,8 +263,12 @@ class BastionSalvoGdxGame(
                     val currentlyMuted = !save.settings.sfxEnabled && !save.settings.musicEnabled
                     save = repository.updateSettings { s ->
                         if (currentlyMuted) {
-                            s.copy(sfxEnabled = true, musicEnabled = true)
+                            val restoreSfx = preMuteSfxEnabled || !preMuteMusicEnabled
+                            val restoreMusic = preMuteMusicEnabled || !preMuteSfxEnabled
+                            s.copy(sfxEnabled = restoreSfx, musicEnabled = restoreMusic)
                         } else {
+                            preMuteSfxEnabled = s.sfxEnabled
+                            preMuteMusicEnabled = s.musicEnabled
                             s.copy(sfxEnabled = false, musicEnabled = false)
                         }
                     }
@@ -240,6 +288,7 @@ class BastionSalvoGdxGame(
 
                 BastionUiAction.OpenRateApp -> bridge.onRateApp()
                 BastionUiAction.OpenPrivacyPolicy -> bridge.onOpenPrivacyPolicy()
+                BastionUiAction.ExitApp -> bridge.onExitApp()
             }
         }
     }
@@ -247,9 +296,10 @@ class BastionSalvoGdxGame(
     private fun startPlayerMatch(commander: CommanderId) {
         matchSeedCounter++
         matchEndRecorded = false
+        visualHitstopTimer = 0f
         inputController.uiState.clearSelection()
         inputController.uiState.overlay = ActiveOverlay.NONE
-        inputController.dragState.reset()
+        inputController.resetTransientInput()
         worldRenderer.resetEffects()
         engine.startMatch(
             rivalCommander = commander,
@@ -257,6 +307,7 @@ class BastionSalvoGdxGame(
             playerAiCommander = null,
             initialSpeed = save.settings.defaultSimSpeed,
         )
+        updateBackInterceptionFlag()
     }
 
     private fun startShowcaseDuel() {
@@ -287,6 +338,7 @@ class BastionSalvoGdxGame(
             splash.step(rawDt, reducedMotion)
             inputController.uiState.tick(rawDt)
             renderHints.animTime += rawDt
+            updateBackInterceptionFlag()
 
             val isTitleOrSelect = engine.state.phase == GamePhase.TITLE || engine.state.phase == GamePhase.RIVAL_SELECT
             val modalBlocking = inputController.uiState.overlay != ActiveOverlay.NONE || splash.isActive
@@ -298,42 +350,56 @@ class BastionSalvoGdxGame(
                 }
                 showcaseEngine.drainVfxEvents(vfxEventsBuffer)
                 if (vfxEventsBuffer.size > 0) {
-                    worldRenderer.ingestVfxEvents(vfxEventsBuffer)
+                    worldRenderer.ingestVfxEvents(vfxEventsBuffer, reducedMotion)
                     vfxEventsBuffer.clear()
                 }
                 // Drain showcase audio events silently so menus stay calm until match begins.
-                showcaseEngine.drainAudioEvents(audioEventsBuffer)
-                audioEventsBuffer.clear()
+                showcaseEngine.state.clearAudioEvents()
                 worldRenderer.update(rawDt, reducedMotion)
             } else {
-                if (!modalBlocking) {
-                    engine.update(rawDt)
+                // Crisp 45ms tactile hitstop freeze on module/Core destruction (strictly gated on !reducedMotion).
+                if (reducedMotion) {
+                    visualHitstopTimer = 0f
                 }
+                if (visualHitstopTimer > 0f) {
+                    visualHitstopTimer = (visualHitstopTimer - rawDt).coerceAtLeast(0f)
+                } else {
+                    if (!modalBlocking) {
+                        engine.update(rawDt)
+                    }
 
-                // Record match outcome once on transition to VICTORY or DEFEAT.
-                val phase = engine.state.phase
-                if (!matchEndRecorded && (phase == GamePhase.VICTORY || phase == GamePhase.DEFEAT)) {
-                    matchEndRecorded = true
-                    save = repository.recordMatchResult(
-                        commander = engine.state.rivalCommander,
-                        won = phase == GamePhase.VICTORY,
-                        durationSeconds = engine.state.elapsedSeconds,
-                    )
+                    if (!reducedMotion && engine.state.hitstopTimer > 0f) {
+                        visualHitstopTimer = engine.state.hitstopTimer
+                        engine.state.hitstopTimer = 0f
+                    }
+
+                    // Record match outcome once on transition to VICTORY or DEFEAT.
+                    val phase = engine.state.phase
+                    if (!matchEndRecorded && (phase == GamePhase.VICTORY || phase == GamePhase.DEFEAT)) {
+                        matchEndRecorded = true
+                        inputController.resetTransientInput()
+                        save = repository.recordMatchResult(
+                            commander = engine.state.rivalCommander,
+                            won = phase == GamePhase.VICTORY,
+                            durationSeconds = engine.state.elapsedSeconds,
+                        )
+                    }
+
+                    val cueCount = engine.drainAudioCues(audioEventsBuffer, audioSidesBuffer, audioXsBuffer)
+                    if (cueCount > 0) {
+                        audioController.onCues(audioEventsBuffer, audioSidesBuffer, audioXsBuffer, cueCount)
+                        audioEventsBuffer.clear()
+                        audioSidesBuffer.clear()
+                    }
+
+                    engine.drainVfxEvents(vfxEventsBuffer)
+                    if (vfxEventsBuffer.size > 0) {
+                        worldRenderer.ingestVfxEvents(vfxEventsBuffer, reducedMotion)
+                        vfxEventsBuffer.clear()
+                    }
+
+                    worldRenderer.update(rawDt, reducedMotion)
                 }
-
-                engine.drainAudioEvents(audioEventsBuffer)
-                if (audioEventsBuffer.size > 0) {
-                    audioController.onEvents(audioEventsBuffer)
-                    audioEventsBuffer.clear()
-                }
-
-                engine.drainVfxEvents(vfxEventsBuffer)
-                if (vfxEventsBuffer.size > 0) {
-                    worldRenderer.ingestVfxEvents(vfxEventsBuffer)
-                    vfxEventsBuffer.clear()
-                }
-
-                worldRenderer.update(rawDt, reducedMotion)
             }
 
             audioController.updateMusic(if (splash.isActive) GamePhase.TITLE else engine.state.phase, rawDt)
@@ -357,18 +423,20 @@ class BastionSalvoGdxGame(
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
 
         viewport.apply()
-        val worldState = if (engine.state.phase == GamePhase.TITLE || engine.state.phase == GamePhase.RIVAL_SELECT) {
-            showcaseEngine.state
-        } else {
-            engine.state
+        if (!splash.isActive || splash.isRevealingUnderlying) {
+            val worldState = if (engine.state.phase == GamePhase.TITLE || engine.state.phase == GamePhase.RIVAL_SELECT) {
+                showcaseEngine.state
+            } else {
+                engine.state
+            }
+            worldRenderer.render(viewport, batch, shapes, worldState, renderHints)
         }
-        worldRenderer.render(viewport, batch, shapes, worldState, renderHints)
 
         val worldW = viewport.worldWidth
         val worldH = viewport.worldHeight
         val leftX = viewport.camera.position.x - worldW * 0.5f
         val bottomY = viewport.camera.position.y - worldH * 0.5f
-        val (safeTop, safeBottom, safeLeft, safeRight) = readSafeInsetsWorld()
+        refreshSafeInsetsWorld()
 
         batch.projectionMatrix = viewport.camera.combined
         shapes.projectionMatrix = viewport.camera.combined
@@ -377,10 +445,10 @@ class BastionSalvoGdxGame(
             bottomY = bottomY,
             worldW = worldW,
             worldH = worldH,
-            safeTop = safeTop,
-            safeBottom = safeBottom,
-            safeLeft = safeLeft,
-            safeRight = safeRight,
+            safeTop = safeTopWorld,
+            safeBottom = safeBottomWorld,
+            safeLeft = safeLeftWorld,
+            safeRight = safeRightWorld,
             batch = batch,
             shapes = shapes,
             font = font,
@@ -398,9 +466,12 @@ class BastionSalvoGdxGame(
 
     override fun pause() {
         lifecyclePaused = true
+        visualHitstopTimer = 0f
+        inputController.resetTransientInput()
         if (engine.state.phase == GamePhase.PLAYING) {
             engine.pause()
         }
+        updateBackInterceptionFlag()
         if (::audioController.isInitialized) {
             audioController.onPause()
         }
@@ -418,6 +489,7 @@ class BastionSalvoGdxGame(
     }
 
     override fun dispose() {
+        Gdx.input?.inputProcessor = null
         if (::audioController.isInitialized) audioController.dispose()
         if (::sprites.isInitialized) sprites.dispose()
         if (::font.isInitialized) font.dispose()
@@ -425,21 +497,26 @@ class BastionSalvoGdxGame(
         if (::shapes.isInitialized) shapes.dispose()
     }
 
-    private data class SafeInsetsWorld(val top: Float, val bottom: Float, val left: Float, val right: Float)
-
-    private fun readSafeInsetsWorld(): SafeInsetsWorld {
+    private fun refreshSafeInsetsWorld() {
         val screenW = Gdx.graphics.width.toFloat().coerceAtLeast(1f)
         val screenH = Gdx.graphics.height.toFloat().coerceAtLeast(1f)
         val scaleX = viewport.worldWidth / screenW
         val scaleY = viewport.worldHeight / screenH
-        val (topPx, bottomPx) = bridge.safeInsetsPxProvider()
-        val (leftPx, rightPx) = bridge.safeHorizontalInsetsPxProvider()
-        return SafeInsetsWorld(
-            top = (topPx * scaleY).coerceIn(0f, 72f),
-            bottom = (bottomPx * scaleY).coerceIn(0f, 72f),
-            left = (leftPx * scaleX).coerceIn(0f, 84f),
-            right = (rightPx * scaleX).coerceIn(0f, 84f),
-        )
+        val reader = bridge.safeInsetsPxReader
+        if (reader != null) {
+            reader(safeInsetsPxBuffer)
+            safeTopWorld = (safeInsetsPxBuffer[0] * scaleY).coerceIn(0f, 72f)
+            safeBottomWorld = (safeInsetsPxBuffer[1] * scaleY).coerceIn(0f, 72f)
+            safeLeftWorld = (safeInsetsPxBuffer[2] * scaleX).coerceIn(0f, 84f)
+            safeRightWorld = (safeInsetsPxBuffer[3] * scaleX).coerceIn(0f, 84f)
+        } else {
+            val (topPx, bottomPx) = bridge.safeInsetsPxProvider()
+            val (leftPx, rightPx) = bridge.safeHorizontalInsetsPxProvider()
+            safeTopWorld = (topPx * scaleY).coerceIn(0f, 72f)
+            safeBottomWorld = (bottomPx * scaleY).coerceIn(0f, 72f)
+            safeLeftWorld = (leftPx * scaleX).coerceIn(0f, 84f)
+            safeRightWorld = (rightPx * scaleX).coerceIn(0f, 84f)
+        }
     }
 
     companion object {

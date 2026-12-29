@@ -35,6 +35,7 @@ sealed class BastionUiAction {
     data object TargetLockedFeedback : BastionUiAction()
     data object BuildFeedback : BastionUiAction()
     data object ScrapFeedback : BastionUiAction()
+    data object ExitApp : BastionUiAction()
 }
 
 /**
@@ -90,6 +91,17 @@ class BastionInputController(
 
     // Secondary UI pointers tracked separately so they never interfere with dragState.activePointerId.
     private val modalPointers = HashSet<Int>(4)
+
+    /**
+     * Clears transient pointer/drag/popover states on lifecycle pause or match end so no ghost
+     * target-lock arc survives a pause/resume round-trip.
+     */
+    fun resetTransientInput() {
+        dragState.reset()
+        modalPointers.clear()
+        uiState.showSlotPopover = false
+        uiState.targetingFromSlot = -1
+    }
 
     fun onTouchDown(
         pointerId: Int,
@@ -323,7 +335,11 @@ class BastionInputController(
             return listOf(BastionUiAction.PlayUiClick)
         }
         if (uiState.overlay != ActiveOverlay.NONE) {
-            uiState.overlay = ActiveOverlay.NONE
+            uiState.overlay = if (uiState.overlay == ActiveOverlay.CONFIRM_RESET) {
+                ActiveOverlay.SETTINGS
+            } else {
+                ActiveOverlay.NONE
+            }
             return listOf(BastionUiAction.PlayUiClick)
         }
         return when (engine.state.phase) {
@@ -331,6 +347,7 @@ class BastionInputController(
                 if (uiState.showSlotPopover || uiState.targetingFromSlot >= 0) {
                     uiState.clearSelection()
                 } else {
+                    dragState.reset()
                     engine.pause()
                 }
                 listOf(BastionUiAction.PlayUiClick)
@@ -347,7 +364,7 @@ class BastionInputController(
                 engine.setPhase(GamePhase.TITLE)
                 listOf(BastionUiAction.ReturnToTitle)
             }
-            GamePhase.TITLE -> emptyList()
+            GamePhase.TITLE -> listOf(BastionUiAction.ExitApp)
         }
     }
 
@@ -433,10 +450,10 @@ class BastionInputController(
         if (tray.salvoBtn.contains(x, y)) {
             if (engine.triggerSalvoSync(Side.PLAYER)) {
                 uiState.showToast("SALVO SYNC CHARGING!", 1.4f)
-                actions.add(BastionUiAction.PlayUiClick)
             } else {
                 val cd = engine.state.playerFort.salvoSyncCooldown
                 uiState.showToast(if (cd > 0f) "Salvo cooling down" else "No ready weapons", 1.2f)
+                actions.add(BastionUiAction.PlayUiClick)
             }
             return
         }
@@ -445,10 +462,10 @@ class BastionInputController(
         if (tray.patchBtn.contains(x, y)) {
             if (engine.triggerEmergencyPatch(Side.PLAYER)) {
                 uiState.showToast("Emergency Patch +80 HP", 1.4f)
-                actions.add(BastionUiAction.PlayUiClick)
             } else {
                 val cd = engine.state.playerFort.emergencyPatchCooldown
                 uiState.showToast(if (cd > 0f) "Patch cooling down" else "All bays at full HP", 1.2f)
+                actions.add(BastionUiAction.PlayUiClick)
             }
         }
     }

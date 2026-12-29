@@ -36,6 +36,8 @@ data class PlatformBridge(
     val hapticDriver: HapticDriver = NoOpHapticDriver,
     val safeInsetsPxProvider: () -> Pair<Float, Float> = { 0f to 0f },
     val safeHorizontalInsetsPxProvider: () -> Pair<Float, Float> = { 0f to 0f },
+    /** Zero-allocation reader filling `[top, bottom, left, right]` safe insets in screen px. */
+    val safeInsetsPxReader: ((FloatArray) -> Unit)? = null,
     val systemReducedMotionProvider: () -> Boolean = { false },
     val appVersionName: String = "1.0.0",
     val appVersionCode: Int = 1,
@@ -44,4 +46,5 @@ data class PlatformBridge(
     val onRateApp: () -> Unit = {},
     val onOpenPrivacyPolicy: () -> Unit = {},
     val onFirstFrameRendered: () -> Unit = {},
+    val onExitApp: () -> Unit = {},
 )

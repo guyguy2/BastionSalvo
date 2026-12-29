@@ -97,4 +97,24 @@ class GameRepositoryTest {
         assertTrue(reset.settings.reducedMotion)
         assertFalse(reset.settings.musicEnabled)
     }
+
+    @Test
+    fun nonFiniteDurationIsSafeAndGrandMarshalWinCapsUnlockIndex() {
+        val repo = GameRepository(InMemoryPreferencesStore())
+
+        // Non-finite duration must never throw IllegalArgumentException
+        val nanWin = repo.recordMatchResult(CommanderId.CADET, won = true, durationSeconds = Float.NaN)
+        assertEquals(1, nanWin.bestWinSeconds[CommanderId.CADET])
+        assertEquals(1, nanWin.commanderStars[CommanderId.CADET])
+        assertEquals(1, GameRepository.computeStars(Float.POSITIVE_INFINITY))
+
+        // Winning against Grand Marshal caps unlockedCommanderIndex at last commander
+        val marshalWin = repo.recordMatchResult(CommanderId.GRAND_MARSHAL, won = true, durationSeconds = 180f)
+        assertEquals(CommanderId.entries.size - 1, marshalWin.unlockedCommanderIndex)
+        assertEquals(3, marshalWin.commanderStars[CommanderId.GRAND_MARSHAL])
+
+        // Replaying lower tier never regresses unlockedCommanderIndex
+        val replayWin = repo.recordMatchResult(CommanderId.CADET, won = true, durationSeconds = 200f)
+        assertEquals(CommanderId.entries.size - 1, replayWin.unlockedCommanderIndex)
+    }
 }
