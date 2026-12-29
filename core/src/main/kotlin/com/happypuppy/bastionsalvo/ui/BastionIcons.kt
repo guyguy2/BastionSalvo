@@ -178,6 +178,63 @@ object BastionIcons {
         shapes.circle(cx - 1.0f * scale, cy - 6.8f * scale, t * 0.5f, 8)
     }
 
+    /**
+     * Crisp circular retry arrow icon for Victory/Defeat icon button.
+     */
+    fun drawRetryArrow(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, scale: Float = 1f) {
+        shapes.color = color
+        drawArcStroke(shapes, cx, cy, 5.4f * scale, 8.6f * scale, 225f, -55f, 12)
+        // Arrowhead pointing clockwise along the upper-right arc exit
+        val ax = cx + 5.8f * scale
+        val ay = cy + 6.8f * scale
+        shapes.triangle(
+            ax - 5.2f * scale, ay + 2.4f * scale,
+            ax + 3.2f * scale, ay + 1.8f * scale,
+            ax + 0.6f * scale, ay - 5.4f * scale,
+        )
+    }
+
+    /**
+     * Crisp 2x2 stage map grid icon for Victory/Defeat `STAGE MAP` icon button.
+     */
+    fun drawStageMapGrid(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, scale: Float = 1f) {
+        val tile = 6.8f * scale
+        val gap = 3.4f * scale
+        val r = 1.6f * scale
+        val x0 = cx - tile - gap * 0.5f
+        val x1 = cx + gap * 0.5f
+        val y0 = cy - tile - gap * 0.5f
+        val y1 = cy + gap * 0.5f
+        BastionUiPrimitives.drawRoundedRectFilled(shapes, x0, y1, tile, tile, r, color)
+        BastionUiPrimitives.drawRoundedRectFilled(shapes, x1, y1, tile, tile, r, color)
+        BastionUiPrimitives.drawRoundedRectFilled(shapes, x0, y0, tile, tile, r, color)
+        BastionUiPrimitives.drawRoundedRectFilled(shapes, x1, y0, tile, tile, r, color)
+    }
+
+    /**
+     * Crisp forward chevron arrow for primary `NEXT LEVEL` CTA.
+     */
+    fun drawNextChevron(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, scale: Float = 1f) {
+        shapes.color = color
+        val hh = 7.2f * scale
+        val lx = cx - 4.4f * scale
+        val rx = cx + 5.6f * scale
+        shapes.triangle(lx, cy - hh, lx, cy + hh, rx, cy)
+    }
+
+    /**
+     * Crisp 4-point diamond sparkle particle for animated star pops.
+     */
+    fun drawSparkle(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, radius: Float) {
+        if (radius <= 0.4f) return
+        shapes.color = color
+        val inner = radius * 0.28f
+        shapes.triangle(cx, cy + radius, cx - inner, cy, cx + inner, cy)
+        shapes.triangle(cx, cy - radius, cx - inner, cy, cx + inner, cy)
+        shapes.triangle(cx + radius, cy, cx, cy - inner, cx, cy + inner)
+        shapes.triangle(cx - radius, cy, cx, cy - inner, cx, cy + inner)
+    }
+
     fun drawCheckmark(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, scale: Float = 1f) {
         shapes.color = color
         val t = 2.8f * scale

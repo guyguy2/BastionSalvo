@@ -12,6 +12,7 @@ import com.happypuppy.bastionsalvo.sim.GamePhase
 import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimAudioEvent
 import com.happypuppy.bastionsalvo.sim.Tuning
+import com.happypuppy.bastionsalvo.ui.CelebrationCue
 
 /**
  * Cooldown-throttled cartoon-brass audio controller for Bastion Salvo.
@@ -41,6 +42,10 @@ class BastionAudioController(
         OVERDRIVE_HORN("sfx/overdrive_horn.wav", 500_000_000L),
         VICTORY_FANFARE("sfx/victory_fanfare.wav", 500_000_000L),
         DEFEAT_THUD("sfx/defeat_thud.wav", 500_000_000L),
+        STAR_1("sfx/star_1.wav", 90_000_000L),
+        STAR_2("sfx/star_2.wav", 90_000_000L),
+        STAR_3("sfx/star_3.wav", 90_000_000L),
+        UNLOCK_FANFARE("sfx/unlock_fanfare.wav", 300_000_000L),
         UI_CLICK("sfx/ui_click.wav", 45_000_000L),
     }
 
@@ -89,6 +94,31 @@ class BastionAudioController(
     fun playUiClick() {
         playSfx(SfxKey.UI_CLICK, volume = 0.72f, pan = 0f, pitchJitter = 0.03f)
         triggerHaptic(HapticKind.UI_TAP)
+    }
+
+    /**
+     * Plays rising-pitch star pop chimes (`star_1`, `star_2`, `star_3`) or celebratory unlock
+     * fanfare with zero pitch jitter so musical intervals stay crisp.
+     */
+    fun playCelebrationCue(cue: CelebrationCue) {
+        when (cue) {
+            CelebrationCue.STAR_1 -> {
+                playSfx(SfxKey.STAR_1, volume = 0.88f, pan = -0.18f, pitchJitter = 0f)
+                triggerHaptic(HapticKind.UI_TAP)
+            }
+            CelebrationCue.STAR_2 -> {
+                playSfx(SfxKey.STAR_2, volume = 0.92f, pan = 0f, pitchJitter = 0f)
+                triggerHaptic(HapticKind.BUILD_COMPLETE)
+            }
+            CelebrationCue.STAR_3 -> {
+                playSfx(SfxKey.STAR_3, volume = 0.96f, pan = 0.18f, pitchJitter = 0f)
+                triggerHaptic(HapticKind.SALVO_SYNC)
+            }
+            CelebrationCue.UNLOCK_FANFARE -> {
+                playSfx(SfxKey.UNLOCK_FANFARE, volume = 0.94f, pan = 0f, pitchJitter = 0f)
+                triggerHaptic(HapticKind.MATCH_OVER)
+            }
+        }
     }
 
     /**

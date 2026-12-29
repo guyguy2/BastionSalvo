@@ -326,6 +326,71 @@ class BastionInputControllerTest {
     }
 
     @Test
+    fun campaignNextLevelCrossesChapterBoundariesAndThreeSixFinaleReturnsToStageMap() {
+        val controller = BastionInputController()
+        val save = BastionSaveData(campaignUnlockedLevelIndex = 17)
+        val splash = dismissedSplash()
+
+        // 1-6 Victory -> advances smoothly to 2-1 (Chapter 2)
+        val engine16 = BastionEngine(seed = 21L).apply {
+            startCampaignLevel("1-6", seed = 21L)
+            state.winner = Side.PLAYER
+            state.phase = GamePhase.VICTORY
+        }
+        val mo16 = BastionUiLayout.matchOver(960f, 540f, hasNext = true)
+        val actions16 = controller.onTouchDown(0, mo16.nextRival.centerX, mo16.nextRival.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine16, save, splash)
+        assertTrue(actions16.contains(BastionUiAction.StartCampaignLevel("2-1")))
+        assertEquals("2-1", controller.uiState.selectedLevelCode)
+        assertEquals(ChapterTheme.WINDY_RIDGE, controller.uiState.selectedChapter)
+
+        // 2-6 Victory -> advances smoothly to 3-1 (Chapter 3)
+        val engine26 = BastionEngine(seed = 22L).apply {
+            startCampaignLevel("2-6", seed = 22L)
+            state.winner = Side.PLAYER
+            state.phase = GamePhase.VICTORY
+        }
+        val mo26 = BastionUiLayout.matchOver(960f, 540f, hasNext = true)
+        val actions26 = controller.onTouchDown(0, mo26.nextRival.centerX, mo26.nextRival.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine26, save, splash)
+        assertTrue(actions26.contains(BastionUiAction.StartCampaignLevel("3-1")))
+        assertEquals("3-1", controller.uiState.selectedLevelCode)
+        assertEquals(ChapterTheme.BRASS_FOUNDRY, controller.uiState.selectedChapter)
+
+        // 3-6 Grand Boss Victory -> primary button routes cleanly to Stage Map, retry replays 3-6
+        val engine36 = BastionEngine(seed = 23L).apply {
+            startCampaignLevel("3-6", seed = 23L)
+            state.winner = Side.PLAYER
+            state.phase = GamePhase.VICTORY
+        }
+        val mo36 = BastionUiLayout.matchOver(960f, 540f, hasNext = false, isCampaignVictoryFinale = true)
+        val mapActions36 = controller.onTouchDown(0, mo36.mainMenu.centerX, mo36.mainMenu.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine36, save, splash)
+        assertTrue(mapActions36.contains(BastionUiAction.OpenStageMap))
+        val retryActions36 = controller.onTouchDown(0, mo36.retry.centerX, mo36.retry.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine36, save, splash)
+        assertTrue(retryActions36.contains(BastionUiAction.RetryMatch))
+    }
+
+    @Test
+    fun stageIntroBannerDismissesOnFirstTapWithoutBlockingSlotInteraction() {
+        val engine = BastionEngine(seed = 24L).apply {
+            startCampaignLevel("1-1", seed = 24L)
+            state.playerFort.munitions = 120f
+            state.playerFort.power = 60f
+        }
+        val controller = BastionInputController()
+        val save = BastionSaveData()
+        val splash = dismissedSplash()
+        val level = com.happypuppy.bastionsalvo.sim.CampaignCatalog.levelByCode("1-1")
+
+        controller.uiState.stageIntro.show(level)
+        assertTrue(controller.uiState.stageIntro.isActive)
+
+        // First tap directly on empty slot 1 both dismisses banner AND selects slot 1 (non-blocking)
+        val slot1 = engine.state.playerFort.slots[1].placement
+        controller.onTouchDown(0, slot1.centerX, slot1.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertFalse(controller.uiState.stageIntro.isActive)
+        assertEquals(1, controller.uiState.selectedPlayerSlot)
+    }
+
+    @Test
     fun stageOneOneProgressiveInputAllowsMortarAndHidesUpgradePopoverButton() {
         val engine = BastionEngine(seed = 14L).apply {
             startCampaignLevel("1-1", seed = 14L)

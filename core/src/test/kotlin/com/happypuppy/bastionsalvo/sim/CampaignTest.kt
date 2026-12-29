@@ -414,6 +414,114 @@ class CampaignTest {
     }
 
     @Test
+    fun starBreakdownMatchesCoreHpAndParTimeThresholdsExactly() {
+        val par = 140
+
+        val defeat = CampaignCatalog.evaluateStarBreakdown(won = false, coreHpRatio = 0.95f, elapsedSeconds = 90f, parTimeSeconds = par)
+        assertFalse(defeat.won)
+        assertEquals(0, defeat.stars)
+        assertEquals(95, defeat.coreHpPercent)
+
+        val oneStar = CampaignCatalog.evaluateStarBreakdown(won = true, coreHpRatio = 0.599f, elapsedSeconds = 141f, parTimeSeconds = par)
+        assertEquals(1, oneStar.stars)
+        assertEquals(59, oneStar.coreHpPercent)
+        assertFalse(oneStar.metTwoStarHp)
+        assertFalse(oneStar.metThreeStarHp)
+        assertFalse(oneStar.metParTime)
+
+        val twoStarHpOnly = CampaignCatalog.evaluateStarBreakdown(won = true, coreHpRatio = 0.60f, elapsedSeconds = 180f, parTimeSeconds = par)
+        assertEquals(2, twoStarHpOnly.stars)
+        assertEquals(60, twoStarHpOnly.coreHpPercent)
+        assertTrue(twoStarHpOnly.metTwoStarHp)
+        assertFalse(twoStarHpOnly.metThreeStarHp)
+        assertFalse(twoStarHpOnly.metParTime)
+
+        val twoStarTimeOnly = CampaignCatalog.evaluateStarBreakdown(won = true, coreHpRatio = 0.849f, elapsedSeconds = 140f, parTimeSeconds = par)
+        assertEquals(2, twoStarTimeOnly.stars)
+        assertEquals(84, twoStarTimeOnly.coreHpPercent)
+        assertTrue(twoStarTimeOnly.metTwoStarHp)
+        assertFalse(twoStarTimeOnly.metThreeStarHp)
+        assertTrue(twoStarTimeOnly.metParTime)
+
+        val threeStar = CampaignCatalog.evaluateStarBreakdown(won = true, coreHpRatio = 0.85f, elapsedSeconds = 140f, parTimeSeconds = par)
+        assertEquals(3, threeStar.stars)
+        assertEquals(85, threeStar.coreHpPercent)
+        assertTrue(threeStar.metTwoStarHp)
+        assertTrue(threeStar.metThreeStarHp)
+        assertTrue(threeStar.metParTime)
+    }
+
+    @Test
+    fun unlockCalloutDetectsCh1ModulesChapterBossesFinaleAndSuppressesReplays() {
+        // Chapter 1 progressive module/ability/upgrade unlocks
+        val u11 = CampaignCatalog.unlockCalloutForWin("1-1", previousUnlockedIndex = 0)
+        assertNotNull(u11)
+        assertEquals(UnlockCalloutKind.NEW_MODULE, u11!!.kind)
+        assertEquals("NEW UNLOCK!", u11.badge)
+        assertTrue(u11.headline.contains("CANNON"))
+        assertEquals("1-2", u11.nextLevelCode)
+
+        val u12 = CampaignCatalog.unlockCalloutForWin("1-2", previousUnlockedIndex = 1)
+        assertNotNull(u12)
+        assertTrue(u12!!.headline.contains("FLAK"))
+
+        val u13 = CampaignCatalog.unlockCalloutForWin("1-3", previousUnlockedIndex = 2)
+        assertNotNull(u13)
+        assertTrue(u13!!.headline.contains("SHIELD"))
+
+        val u14 = CampaignCatalog.unlockCalloutForWin("1-4", previousUnlockedIndex = 3)
+        assertNotNull(u14)
+        assertTrue(u14!!.headline.contains("REPAIR"))
+        assertTrue(u14.headline.contains("PATCH"))
+
+        val u15 = CampaignCatalog.unlockCalloutForWin("1-5", previousUnlockedIndex = 4)
+        assertNotNull(u15)
+        assertTrue(u15!!.headline.contains("DYNAMO"))
+        assertTrue(u15.headline.contains("SALVO"))
+        assertTrue(u15.headline.contains("T2"))
+
+        // Chapter bosses unlock new chapters
+        val u16 = CampaignCatalog.unlockCalloutForWin("1-6", previousUnlockedIndex = 5)
+        assertNotNull(u16)
+        assertEquals(UnlockCalloutKind.NEW_CHAPTER, u16!!.kind)
+        assertTrue(u16.headline.contains("CH 2"))
+        assertEquals("2-1", u16.nextLevelCode)
+
+        val u26 = CampaignCatalog.unlockCalloutForWin("2-6", previousUnlockedIndex = 11)
+        assertNotNull(u26)
+        assertEquals(UnlockCalloutKind.NEW_CHAPTER, u26!!.kind)
+        assertTrue(u26.headline.contains("CH 3"))
+        assertEquals("3-1", u26.nextLevelCode)
+
+        // Ch 2 and Ch 3 non-boss stages do not unlock new mechanics
+        assertNull(CampaignCatalog.unlockCalloutForWin("2-1", previousUnlockedIndex = 6))
+        assertNull(CampaignCatalog.unlockCalloutForWin("3-3", previousUnlockedIndex = 14))
+
+        // Replays suppress duplicate NEW UNLOCK! banners
+        assertNull(CampaignCatalog.unlockCalloutForWin("1-1", previousUnlockedIndex = 1))
+        assertNull(CampaignCatalog.unlockCalloutForWin("1-6", previousUnlockedIndex = 6))
+        assertNull(CampaignCatalog.unlockCalloutForWin("2-6", previousUnlockedIndex = 12))
+
+        // 3-6 Grand Boss shows CAMPAIGN COMPLETE! on first clear, null on replay
+        val finale = CampaignCatalog.unlockCalloutForWin("3-6", previousUnlockedIndex = 17, previouslyCleared = false)
+        assertNotNull(finale)
+        assertEquals(UnlockCalloutKind.CAMPAIGN_COMPLETE, finale!!.kind)
+        assertNull(finale.nextLevelCode)
+        assertNull(CampaignCatalog.unlockCalloutForWin("3-6", previousUnlockedIndex = 17, previouslyCleared = true))
+    }
+
+    @Test
+    fun stageIntroCalloutSummarizesNewToyWindOrOverdrive() {
+        assertEquals("MORTAR + TARGET LOCK", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("1-1")))
+        assertEquals("NEW: FLAK TURRET", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("1-3")))
+        assertEquals("BOSS: SALVO + TIER 2", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("1-6")))
+        assertEquals("TAILWIND 45%", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("2-1")))
+        assertEquals("BOSS  |  HEADWIND 80%", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("2-6")))
+        assertEquals("OVERDRIVE 02:00", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("3-1")))
+        assertEquals("GRAND BOSS  |  OD 01:30", CampaignCatalog.stageIntroCallout(CampaignCatalog.levelByCode("3-6")))
+    }
+
+    @Test
     fun engineComputesCampaignEarnedStarsOnVictoryAndDefeat() {
         // 3-star victory: 90% Core HP and elapsed <= par
         val engine3 = BastionEngine(seed = 31L)

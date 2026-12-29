@@ -171,7 +171,12 @@ class BastionInputController(
             GamePhase.PLAYING -> Unit
         }
 
-        // 4. PLAYING phase: Top HUD bar buttons (Tier 1) always respond cleanly even during another finger's drag.
+        // 4. PLAYING phase: Dismiss non-blocking Stage Intro banner on first tap without stalling play.
+        if (uiState.stageIntro.isActive) {
+            uiState.stageIntro.dismiss()
+        }
+
+        // Top HUD bar buttons (Tier 1) always respond cleanly even during another finger's drag.
         val top = BastionUiLayout.topHud(worldW, worldH, safeTop, safeLeft, safeRight)
         if (worldY >= top.barY) {
             handleTopHudTouch(worldX, worldY, top, engine, actions)
@@ -732,7 +737,6 @@ class BastionInputController(
         engine: BastionEngine,
         actions: MutableList<BastionUiAction>,
     ) {
-        val g = BastionUiLayout.matchOver(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
         val victory = engine.state.winner == Side.PLAYER
         val isCampaign = engine.state.matchMode == MatchMode.CAMPAIGN && engine.state.campaignLevelCode != null
         val nextCampaignLevel = if (isCampaign) {
@@ -745,6 +749,14 @@ class BastionInputController(
         } else {
             victory && engine.state.rivalCommander.ordinal < CommanderId.entries.size - 1
         }
+        val isCampaignVictoryFinale = isCampaign && victory && nextCampaignLevel == null
+        val hasUnlockBanner = victory && isCampaign && uiState.unlockCallout != null
+        val g = BastionUiLayout.matchOver(
+            worldW, worldH, safeTop, safeBottom, safeLeft, safeRight,
+            hasNext = hasNext,
+            hasUnlockBanner = hasUnlockBanner,
+            isCampaignVictoryFinale = isCampaignVictoryFinale,
+        )
         when {
             g.mainMenu.contains(x, y) -> {
                 actions.add(BastionUiAction.PlayUiClick)
@@ -758,22 +770,16 @@ class BastionInputController(
                 actions.add(BastionUiAction.PlayUiClick)
                 actions.add(BastionUiAction.RetryMatch)
             }
-            g.nextRival.contains(x, y) -> {
+            hasNext && g.nextRival.contains(x, y) -> {
                 actions.add(BastionUiAction.PlayUiClick)
-                if (isCampaign) {
-                    if (hasNext && nextCampaignLevel != null) {
-                        uiState.selectedChapter = nextCampaignLevel.chapter
-                        uiState.selectedLevelCode = nextCampaignLevel.code
-                        actions.add(BastionUiAction.StartCampaignLevel(nextCampaignLevel.code))
-                    } else {
-                        actions.add(BastionUiAction.OpenStageMap)
-                    }
-                } else if (hasNext) {
+                if (isCampaign && nextCampaignLevel != null) {
+                    uiState.selectedChapter = nextCampaignLevel.chapter
+                    uiState.selectedLevelCode = nextCampaignLevel.code
+                    actions.add(BastionUiAction.StartCampaignLevel(nextCampaignLevel.code))
+                } else if (!isCampaign) {
                     val next = CommanderId.entries[engine.state.rivalCommander.ordinal + 1]
                     uiState.selectedCommander = next
                     actions.add(BastionUiAction.StartMatch(next))
-                } else {
-                    actions.add(BastionUiAction.OpenRivalSelect)
                 }
             }
         }

@@ -180,9 +180,9 @@ object BastionUiControls {
     val PAUSE_HELP = IconControlSpec("pause_help", "Open tactical guide from pause menu", ControlPresentationTier.TEXT_CTA, minSize = 48f)
     val PAUSE_MAIN_MENU = IconControlSpec("pause_main_menu", "Return to main menu", ControlPresentationTier.TEXT_CTA, minSize = 48f)
 
-    val MATCH_OVER_RETRY = IconControlSpec("match_over_retry", "Retry duel against current rival", ControlPresentationTier.TEXT_CTA, minSize = 52f)
-    val MATCH_OVER_NEXT_RIVAL = IconControlSpec("match_over_next_rival", "Challenge next rival commander", ControlPresentationTier.TEXT_CTA, minSize = 52f)
-    val MATCH_OVER_MAIN_MENU = IconControlSpec("match_over_main_menu", "Return to main menu", ControlPresentationTier.TEXT_CTA, minSize = 52f)
+    val MATCH_OVER_RETRY = IconControlSpec("match_over_retry", "Retry current duel", ControlPresentationTier.ICON_AND_LABEL, minSize = 56f)
+    val MATCH_OVER_NEXT_RIVAL = IconControlSpec("match_over_next_rival", "Advance to next level or rival", ControlPresentationTier.TEXT_CTA, minSize = 56f)
+    val MATCH_OVER_MAIN_MENU = IconControlSpec("match_over_main_menu", "Open stage map or return to main menu", ControlPresentationTier.ICON_AND_LABEL, minSize = 56f)
 
     val SETTINGS_SFX = IconControlSpec("settings_sfx", "Toggle sound effects", ControlPresentationTier.TEXT_CTA)
     val SETTINGS_MUSIC = IconControlSpec("settings_music", "Toggle music", ControlPresentationTier.TEXT_CTA)
@@ -828,10 +828,28 @@ object BastionUiLayout {
         val subtitleY: Float,
         val starsCenterY: Float,
         val statsBox: HitRect,
+        val unlockBanner: HitRect?,
         val retry: HitRect,
         val nextRival: HitRect,
         val mainMenu: HitRect,
+        val hasNext: Boolean,
     )
+
+    /**
+     * Pure-Kotlin geometry for the non-blocking Campaign Stage Intro banner positioned below the
+     * top HUD bar so battlefield bays stay visible and tappable.
+     */
+    fun stageIntroBanner(
+        worldW: Float,
+        worldH: Float,
+        safeTop: Float = 0f,
+    ): HitRect {
+        val w = 392f.coerceAtMost(worldW - 40f)
+        val h = 62f
+        val x = (worldW - w) * 0.5f
+        val y = worldH - safeTop - TOP_BAR_HEIGHT - h - 10f
+        return HitRect(x, y, w, h)
+    }
 
     fun matchOver(
         worldW: Float,
@@ -840,28 +858,66 @@ object BastionUiLayout {
         safeBottom: Float = 0f,
         safeLeft: Float = 0f,
         safeRight: Float = 0f,
+        hasNext: Boolean = true,
+        hasUnlockBanner: Boolean = false,
+        isCampaignVictoryFinale: Boolean = false,
     ): MatchOverGeometry {
-        val card = safeCenterCard(560f, 412f, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
-        val padX = 26f
+        val desiredH = if (hasUnlockBanner) 476f else 422f
+        val card = safeCenterCard(584f, desiredH, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
+        val padX = 24f
         val innerW = card.w - padX * 2f
         val btnGap = 10f
-        val btnW = (innerW - btnGap * 2f) / 3f
-        val btnY = card.y + 22f
-        val mainMenu = HitRect(card.x + padX, btnY, btnW, 56f)
-        val retry = HitRect(mainMenu.x + btnW + btnGap, btnY, btnW, 56f)
-        val nextRival = HitRect(retry.x + btnW + btnGap, btnY, btnW, 56f)
+        val btnH = 56f
+        val btnY = card.y + 18f
 
-        val statsBox = HitRect(card.x + padX, btnY + 56f + 18f, innerW, 148f)
+        val mainMenu: HitRect
+        val retry: HitRect
+        val nextRival: HitRect
+        if (hasNext) {
+            // Prominent primary NEXT LEVEL / NEXT RIVAL CTA paired with crisp icon buttons.
+            val iconBtnW = 86f
+            mainMenu = HitRect(card.x + padX, btnY, iconBtnW, btnH)
+            retry = HitRect(mainMenu.x + iconBtnW + btnGap, btnY, iconBtnW, btnH)
+            val nextW = innerW - iconBtnW * 2f - btnGap * 2f
+            nextRival = HitRect(retry.x + iconBtnW + btnGap, btnY, nextW, btnH)
+        } else if (isCampaignVictoryFinale) {
+            // 3-6 Campaign Finale: STAGE MAP takes primary spotlight alongside icon RETRY.
+            val iconBtnW = 92f
+            retry = HitRect(card.x + padX, btnY, iconBtnW, btnH)
+            val mapW = innerW - iconBtnW - btnGap
+            mainMenu = HitRect(retry.x + iconBtnW + btnGap, btnY, mapW, btnH)
+            nextRival = HitRect(0f, 0f, 0f, 0f)
+        } else {
+            // Defeat / Skirmish finale: clean STAGE MAP/MENU + prominent RETRY.
+            val secondaryW = 144f
+            mainMenu = HitRect(card.x + padX, btnY, secondaryW, btnH)
+            val retryW = innerW - secondaryW - btnGap
+            retry = HitRect(mainMenu.x + secondaryW + btnGap, btnY, retryW, btnH)
+            nextRival = HitRect(0f, 0f, 0f, 0f)
+        }
+
+        val unlockBanner = if (hasUnlockBanner) {
+            HitRect(card.x + padX, btnY + btnH + 12f, innerW, 56f)
+        } else {
+            null
+        }
+        val statsBottom = if (unlockBanner != null) unlockBanner.y + unlockBanner.h + 10f else btnY + btnH + 14f
+        val starsCenterY = card.y + card.h - 116f
+        val statsTop = starsCenterY - 40f
+        val statsH = (statsTop - statsBottom).coerceIn(112f, 156f)
+        val statsBox = HitRect(card.x + padX, statsBottom, innerW, statsH)
 
         return MatchOverGeometry(
             card = card,
-            titleY = card.y + card.h - 40f,
-            subtitleY = card.y + card.h - 76f,
-            starsCenterY = card.y + card.h - 118f,
+            titleY = card.y + card.h - 36f,
+            subtitleY = card.y + card.h - 68f,
+            starsCenterY = starsCenterY,
             statsBox = statsBox,
+            unlockBanner = unlockBanner,
             retry = retry,
             nextRival = nextRival,
             mainMenu = mainMenu,
+            hasNext = hasNext,
         )
     }
 

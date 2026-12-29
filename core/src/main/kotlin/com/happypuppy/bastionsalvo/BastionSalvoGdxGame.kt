@@ -22,6 +22,7 @@ import com.happypuppy.bastionsalvo.render.BastionWorldRenderer
 import com.happypuppy.bastionsalvo.sim.BastionEngine
 import com.happypuppy.bastionsalvo.sim.BastionMatchState
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
+import com.happypuppy.bastionsalvo.sim.CampaignCatalog
 import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.GamePhase
@@ -34,6 +35,7 @@ import com.happypuppy.bastionsalvo.sim.VfxEvent
 import com.happypuppy.bastionsalvo.ui.ActiveOverlay
 import com.happypuppy.bastionsalvo.ui.BastionHudAndModals
 import com.happypuppy.bastionsalvo.ui.BastionTypography
+import com.happypuppy.bastionsalvo.ui.CelebrationCue
 import com.happypuppy.bastionsalvo.ui.StartupSplashController
 
 /**
@@ -98,6 +100,7 @@ class BastionSalvoGdxGame(
     private val audioSidesBuffer = ArrayList<Side>(32)
     private val audioXsBuffer = FloatArray(BastionMatchState.AUDIO_EVENT_CAPACITY)
     private val vfxEventsBuffer = ArrayList<VfxEvent>(32)
+    private val celebrationCuesBuffer = ArrayList<CelebrationCue>(4)
     private val safeInsetsPxBuffer = FloatArray(4)
 
     // Pre-allocated primitive safe insets in virtual world units (zero per-frame allocations).
@@ -251,6 +254,7 @@ class BastionSalvoGdxGame(
 
                 BastionUiAction.OpenStageMap -> {
                     inputController.uiState.clearSelection()
+                    inputController.uiState.clearMatchJuice()
                     inputController.uiState.syncCampaignSelection(save)
                     inputController.resetTransientInput()
                     engine.setPhase(GamePhase.STAGE_MAP)
@@ -258,6 +262,7 @@ class BastionSalvoGdxGame(
 
                 BastionUiAction.OpenRivalSelect -> {
                     inputController.uiState.clearSelection()
+                    inputController.uiState.clearMatchJuice()
                     inputController.resetTransientInput()
                     engine.setPhase(GamePhase.RIVAL_SELECT)
                 }
@@ -273,6 +278,7 @@ class BastionSalvoGdxGame(
 
                 BastionUiAction.ReturnToTitle -> {
                     inputController.uiState.clearSelection()
+                    inputController.uiState.clearMatchJuice()
                     inputController.resetTransientInput()
                     inputController.uiState.overlay = ActiveOverlay.NONE
                     engine.setPhase(GamePhase.TITLE)
@@ -318,6 +324,7 @@ class BastionSalvoGdxGame(
         matchEndRecorded = false
         visualHitstopTimer = 0f
         inputController.uiState.clearSelection()
+        inputController.uiState.clearMatchJuice()
         inputController.uiState.overlay = ActiveOverlay.NONE
         inputController.resetTransientInput()
         worldRenderer.resetEffects()
@@ -335,15 +342,18 @@ class BastionSalvoGdxGame(
         matchEndRecorded = false
         visualHitstopTimer = 0f
         inputController.uiState.clearSelection()
+        inputController.uiState.clearMatchJuice()
         inputController.uiState.overlay = ActiveOverlay.NONE
         inputController.resetTransientInput()
         worldRenderer.resetEffects()
+        val level = CampaignCatalog.levelByCode(levelCode)
         engine.startCampaignLevel(
-            levelCode = levelCode,
+            level = level,
             seed = matchSeedCounter * 7919L,
             playerAiCommander = null,
             initialSpeed = save.settings.defaultSimSpeed,
         )
+        inputController.uiState.stageIntro.show(level)
         updateBackInterceptionFlag()
     }
 
@@ -413,6 +423,9 @@ class BastionSalvoGdxGame(
                 } else {
                     if (!modalBlocking) {
                         engine.update(rawDt)
+                        if (engine.state.phase == GamePhase.PLAYING) {
+                            inputController.uiState.stageIntro.step(rawDt, reducedMotion)
+                        }
                     }
 
                     if (!reducedMotion && engine.state.hitstopTimer > 0f) {
@@ -424,9 +437,39 @@ class BastionSalvoGdxGame(
                     val phase = engine.state.phase
                     if (!matchEndRecorded && (phase == GamePhase.VICTORY || phase == GamePhase.DEFEAT)) {
                         matchEndRecorded = true
+                        inputController.uiState.stageIntro.dismiss()
                         inputController.resetTransientInput()
                         val won = phase == GamePhase.VICTORY
                         val campaignCode = engine.state.campaignLevelCode
+                        val prevUnlockedIdx = save.campaignUnlockedLevelIndex
+                        val prevCleared = campaignCode != null && (save.campaignStars[campaignCode] ?: 0) > 0
+                        val unlockCallout = if (won && engine.state.matchMode == MatchMode.CAMPAIGN && campaignCode != null) {
+                            CampaignCatalog.unlockCalloutForWin(campaignCode, prevUnlockedIdx, prevCleared)
+                        } else {
+                            null
+                        }
+                        inputController.uiState.unlockCallout = unlockCallout
+
+                        val earnedStars = if (won) {
+                            if (engine.state.matchMode == MatchMode.CAMPAIGN && campaignCode != null) {
+                                CampaignCatalog.evaluateStars(
+                                    won = true,
+                                    coreHpRatio = engine.state.playerFort.core.hpRatio,
+                                    elapsedSeconds = engine.state.elapsedSeconds,
+                                    parTimeSeconds = engine.state.parTimeSeconds,
+                                )
+                            } else {
+                                GameRepository.computeStars(engine.state.elapsedSeconds)
+                            }
+                        } else {
+                            0
+                        }
+                        inputController.uiState.celebration.begin(
+                            stars = earnedStars,
+                            hasUnlockBanner = unlockCallout != null,
+                            reducedMotion = reducedMotion,
+                        )
+
                         save = if (engine.state.matchMode == MatchMode.CAMPAIGN && campaignCode != null) {
                             repository.recordCampaignResult(
                                 levelCode = campaignCode,
@@ -440,6 +483,17 @@ class BastionSalvoGdxGame(
                                 won = won,
                                 durationSeconds = engine.state.elapsedSeconds,
                             )
+                        }
+                    }
+
+                    if (phase == GamePhase.VICTORY || phase == GamePhase.DEFEAT) {
+                        inputController.uiState.celebration.step(rawDt, reducedMotion)
+                        val cueCount = inputController.uiState.celebration.drainCues(celebrationCuesBuffer)
+                        if (cueCount > 0) {
+                            for (i in 0 until cueCount) {
+                                audioController.playCelebrationCue(celebrationCuesBuffer[i])
+                            }
+                            celebrationCuesBuffer.clear()
                         }
                     }
 

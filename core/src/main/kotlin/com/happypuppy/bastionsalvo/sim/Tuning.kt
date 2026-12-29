@@ -142,6 +142,9 @@ object Tuning {
     const val WIND_MORTAR_ACCEL_SCALE = 85f // Horizontal wind acceleration (u/s^2) on high-arc Mortars at |windForce|=1
     const val WIND_MORTAR_FLIGHT_TIME_SCALE = 0.14f // Headwind slows / tailwind hastens Mortar flight time
     const val MAX_WIND_FORCE = 1.0f
+    const val STAGE_INTRO_DURATION_SECONDS = 2.2f
+    const val STAGE_INTRO_FADE_IN_SECONDS = 0.22f
+    const val STAGE_INTRO_FADE_OUT_SECONDS = 0.35f
 
     // --- Fair AI cadence (never cheats resources, power, build time, or reload) ---
     const val AI_THINK_INTERVAL_MIN_SECONDS = 0.9f

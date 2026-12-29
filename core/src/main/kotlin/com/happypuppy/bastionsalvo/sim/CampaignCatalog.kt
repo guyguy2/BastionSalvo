@@ -1,5 +1,8 @@
 package com.happypuppy.bastionsalvo.sim
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
 /**
  * Metadata for one of the 3 Campaign chapters (`Sunlit Meadow`, `Windy Ridge`, `Brass Foundry`).
  */
@@ -9,6 +12,41 @@ data class CampaignChapter(
     val title: String,
     val twistSummary: String,
     val bossLevelCode: String,
+)
+
+/**
+ * Kind of celebratory unlock banner displayed on the Campaign Victory modal.
+ */
+enum class UnlockCalloutKind {
+    NEW_MODULE,
+    NEW_CHAPTER,
+    CAMPAIGN_COMPLETE,
+}
+
+/**
+ * Pure-Kotlin descriptor for the `"NEW UNLOCK!"` callout shown when clearing a Campaign stage
+ * unlocks a new Ch 1 module/ability/upgrade, opens the next chapter, or finishes `3-6`.
+ */
+data class UnlockCallout(
+    val kind: UnlockCalloutKind,
+    val badge: String,
+    val headline: String,
+    val detail: String,
+    val nextLevelCode: String?,
+)
+
+/**
+ * Exact visual breakdown of the 3-star mastery criteria for a finished Campaign stage.
+ */
+data class StarBreakdown(
+    val won: Boolean,
+    val stars: Int,
+    val coreHpPercent: Int,
+    val metTwoStarHp: Boolean,
+    val metThreeStarHp: Boolean,
+    val elapsedSeconds: Int,
+    val parTimeSeconds: Int,
+    val metParTime: Boolean,
 )
 
 /**
@@ -646,17 +684,155 @@ object CampaignCatalog {
         coreHpRatio: Float,
         elapsedSeconds: Float,
         parTimeSeconds: Int,
-    ): Int {
-        if (!won) return 0
+    ): Int = evaluateStarBreakdown(won, coreHpRatio, elapsedSeconds, parTimeSeconds).stars
+
+    /**
+     * Evaluates full visual star breakdown so the Victory/Defeat modal displays exact Core HP %
+     * against `60%` / `85%` thresholds and Clear Time against `parTimeSeconds`.
+     */
+    fun evaluateStarBreakdown(
+        won: Boolean,
+        coreHpRatio: Float,
+        elapsedSeconds: Float,
+        parTimeSeconds: Int,
+    ): StarBreakdown {
         val safeRatio = if (coreHpRatio.isFinite()) coreHpRatio.coerceIn(0f, 1f) else 0f
         val safeTime = if (elapsedSeconds.isFinite()) elapsedSeconds.coerceAtLeast(0f) else Float.POSITIVE_INFINITY
-        val par = parTimeSeconds.coerceAtLeast(1).toFloat()
-
-        val metParTime = safeTime <= par
-        return when {
-            safeRatio >= Tuning.STAR_THREE_CORE_HP_RATIO && metParTime -> 3
-            safeRatio >= Tuning.STAR_TWO_CORE_HP_RATIO || metParTime -> 2
-            else -> 1
+        val par = parTimeSeconds.coerceAtLeast(1)
+        val metTwoStarHp = safeRatio >= Tuning.STAR_TWO_CORE_HP_RATIO
+        val metThreeStarHp = safeRatio >= Tuning.STAR_THREE_CORE_HP_RATIO
+        val metParTime = safeTime <= par.toFloat()
+        val stars = if (!won) {
+            0
+        } else {
+            when {
+                metThreeStarHp && metParTime -> 3
+                metTwoStarHp || metParTime -> 2
+                else -> 1
+            }
         }
+        val hpPercent = (safeRatio * 100f).toInt().coerceIn(0, 100)
+        val elapsedSecInt = if (safeTime.isFinite()) safeTime.toInt().coerceAtLeast(0) else 0
+        return StarBreakdown(
+            won = won,
+            stars = stars,
+            coreHpPercent = hpPercent,
+            metTwoStarHp = metTwoStarHp,
+            metThreeStarHp = metThreeStarHp,
+            elapsedSeconds = elapsedSecInt,
+            parTimeSeconds = par,
+            metParTime = metParTime,
+        )
+    }
+
+    /**
+     * Returns a celebratory unlock callout banner when winning [levelCode] unlocks a new
+     * Chapter 1 module/ability/upgrade for the next level, unlocks a new chapter after a boss
+     * (`1-6`, `2-6`), or finishes `3-6` for the first time. Returns `null` on replays or Ch 2/3
+     * non-boss clears where no new mechanic unlocks.
+     */
+    fun unlockCalloutForWin(
+        levelCode: String,
+        previousUnlockedIndex: Int,
+        previouslyCleared: Boolean = false,
+    ): UnlockCallout? {
+        val current = byCode[levelCode] ?: return null
+        val next = nextLevelAfter(levelCode)
+
+        if (next == null) {
+            if (previouslyCleared) return null
+            return UnlockCallout(
+                kind = UnlockCalloutKind.CAMPAIGN_COMPLETE,
+                badge = "CAMPAIGN COMPLETE!",
+                headline = "ALL 18 STAGES CLEARED",
+                detail = "Replay any stage to chase 54/54 stars.",
+                nextLevelCode = null,
+            )
+        }
+
+        // Only celebrate first-time unlocks.
+        if (previousUnlockedIndex >= next.levelIndex) return null
+
+        // Chapter boss unlocks the next chapter!
+        if (next.chapter != current.chapter) {
+            val detail = when (next.chapter) {
+                ChapterTheme.WINDY_RIDGE -> "Wind bends high-arc Mortars. Cannons fly flat."
+                ChapterTheme.BRASS_FOUNDRY -> "Early Overdrive vs fortified Tier-2 forts."
+                ChapterTheme.SUNLIT_MEADOW -> next.chapter.subtitle
+            }
+            return UnlockCallout(
+                kind = UnlockCalloutKind.NEW_CHAPTER,
+                badge = "NEW UNLOCK!",
+                headline = "CH ${next.chapter.chapterNumber}: ${next.chapter.displayName.uppercase()}",
+                detail = detail,
+                nextLevelCode = next.code,
+            )
+        }
+
+        // Progressive Chapter 1 unlocks derived directly from the diff between current & next level.
+        val newModules = next.unlockedModules - current.unlockedModules
+        val newPatch = next.emergencyPatchUnlocked && !current.emergencyPatchUnlocked
+        val newSalvo = next.salvoSyncUnlocked && !current.salvoSyncUnlocked
+        val newTier2 = next.tier2UpgradesUnlocked && !current.tier2UpgradesUnlocked
+        if (newModules.isEmpty() && !newPatch && !newSalvo && !newTier2) {
+            return null
+        }
+
+        val parts = ArrayList<String>(4)
+        for (mod in newModules) {
+            parts.add(mod.shortLabel)
+        }
+        if (newPatch) parts.add("PATCH")
+        if (newSalvo) parts.add("SALVO")
+        if (newTier2) parts.add("T2")
+
+        val detail = when {
+            newSalvo && newTier2 -> "Boost income, fire Salvo Sync & upgrade to T2."
+            newPatch -> "Heal damaged bays & trigger Emergency Patch."
+            ModuleType.DIRECT_CANNON in newModules -> "Flat fast shots slip past enemy Flak."
+            ModuleType.FLAK_TURRET in newModules -> "Swats slow enemy Mortar shells mid-air."
+            ModuleType.SHIELD_DOME in newModules -> "Blocks flat Direct Cannon fire."
+            else -> "Ready in your bottom tray for Stage ${next.code}."
+        }
+
+        return UnlockCallout(
+            kind = UnlockCalloutKind.NEW_MODULE,
+            badge = "NEW UNLOCK!",
+            headline = parts.joinToString(" + "),
+            detail = detail,
+            nextLevelCode = next.code,
+        )
+    }
+
+    /**
+     * Concise twist/new-toy callout shown on the non-blocking Stage Intro banner.
+     */
+    fun stageIntroCallout(level: CampaignLevel): String = when {
+        level.code == "1-1" -> "MORTAR + TARGET LOCK"
+        level.code == "1-2" -> "NEW: DIRECT CANNON"
+        level.code == "1-3" -> "NEW: FLAK TURRET"
+        level.code == "1-4" -> "NEW: SHIELD DOME"
+        level.code == "1-5" -> "NEW: REPAIR + PATCH"
+        level.code == "1-6" -> "BOSS: SALVO + TIER 2"
+        abs(level.windForce) >= 0.05f -> {
+            val dir = if (level.windForce > 0f) "TAILWIND" else "HEADWIND"
+            val pct = (abs(level.windForce) * 100f).roundToInt()
+            if (level.isBoss) "BOSS  |  $dir $pct%" else "$dir $pct%"
+        }
+        level.overdriveStartOverride != null -> {
+            val od = formatMmSs(level.overdriveStartOverride.toInt())
+            if (level.isBoss) "GRAND BOSS  |  OD $od" else "OVERDRIVE $od"
+        }
+        level.isBoss -> "CHAPTER BOSS"
+        else -> level.chapter.displayName.uppercase()
+    }
+
+    private fun formatMmSs(totalSeconds: Int): String {
+        val s = totalSeconds.coerceAtLeast(0)
+        val m = s / 60
+        val rem = s % 60
+        val mStr = if (m < 10) "0$m" else "$m"
+        val sStr = if (rem < 10) "0$rem" else "$rem"
+        return "$mStr:$sStr"
     }
 }

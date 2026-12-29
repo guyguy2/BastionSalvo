@@ -63,6 +63,8 @@ class UiIconControlsTest {
             BastionUiControls.SLOT_REPAIR_PRIORITY,
             BastionUiControls.SLOT_TARGET,
             BastionUiControls.SLOT_SCRAP,
+            BastionUiControls.MATCH_OVER_RETRY,
+            BastionUiControls.MATCH_OVER_MAIN_MENU,
         )) {
             assertEquals("${spec.id} must be Tier 2 ICON_AND_LABEL", ControlPresentationTier.ICON_AND_LABEL, spec.tier)
         }
@@ -75,8 +77,7 @@ class UiIconControlsTest {
             BastionUiControls.PAUSE_RESUME,
             BastionUiControls.PAUSE_RETRY,
             BastionUiControls.PAUSE_MAIN_MENU,
-            BastionUiControls.MATCH_OVER_RETRY,
-            BastionUiControls.MATCH_OVER_MAIN_MENU,
+            BastionUiControls.MATCH_OVER_NEXT_RIVAL,
             BastionUiControls.CONFIRM_CANCEL,
             BastionUiControls.CONFIRM_ACCEPT,
             BastionUiControls.SETTINGS_SFX,
@@ -192,11 +193,40 @@ class UiIconControlsTest {
                 "pause buttons ${w}x${h}",
             )
 
-            val matchOver = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight)
+            val matchOverNext = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight, hasNext = true, hasUnlockBanner = false)
             assertNonOverlappingWithGaps(
-                listOf(matchOver.mainMenu, matchOver.retry, matchOver.nextRival),
-                "matchOver buttons ${w}x${h}",
+                listOf(matchOverNext.mainMenu, matchOverNext.retry, matchOverNext.nextRival),
+                "matchOver next buttons ${w}x${h}",
             )
+            assertTrue("NEXT LEVEL CTA must be wider than icon buttons", matchOverNext.nextRival.w > matchOverNext.retry.w * 2f)
+
+            val matchOverUnlock = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight, hasNext = true, hasUnlockBanner = true)
+            assertTrue("Unlock banner present", matchOverUnlock.unlockBanner != null)
+            assertNonOverlappingWithGaps(
+                listOf(matchOverUnlock.mainMenu, matchOverUnlock.retry, matchOverUnlock.nextRival),
+                "matchOver unlock buttons ${w}x${h}",
+            )
+            assertFalse("unlockBanner must not overlap statsBox", matchOverUnlock.unlockBanner!!.overlaps(matchOverUnlock.statsBox))
+            assertFalse("unlockBanner must not overlap nextRival", matchOverUnlock.unlockBanner!!.overlaps(matchOverUnlock.nextRival))
+
+            val matchOverFinale = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight, hasNext = false, hasUnlockBanner = true, isCampaignVictoryFinale = true)
+            assertNonOverlappingWithGaps(
+                listOf(matchOverFinale.retry, matchOverFinale.mainMenu),
+                "matchOver finale buttons ${w}x${h}",
+            )
+            assertTrue("Finale STAGE MAP must be prominent primary CTA", matchOverFinale.mainMenu.w > matchOverFinale.retry.w * 2f)
+
+            val matchOverDefeat = BastionUiLayout.matchOver(w, h, sTop, sBot, sLeft, sRight, hasNext = false, hasUnlockBanner = false, isCampaignVictoryFinale = false)
+            assertNonOverlappingWithGaps(
+                listOf(matchOverDefeat.mainMenu, matchOverDefeat.retry),
+                "matchOver defeat buttons ${w}x${h}",
+            )
+            assertTrue("Defeat RETRY must be prominent primary CTA", matchOverDefeat.retry.w > matchOverDefeat.mainMenu.w * 1.5f)
+
+            val topHud = BastionUiLayout.topHud(w, h, sTop, sLeft, sRight)
+            val stageIntro = BastionUiLayout.stageIntroBanner(w, h, sTop)
+            assertTrue("stageIntro clears top HUD bar", stageIntro.y + stageIntro.h < topHud.barY)
+            assertTrue("stageIntro leaves battlefield visible", stageIntro.y > 260f)
 
             val settings = BastionUiLayout.settings(w, h, sTop, sBot, sLeft, sRight)
             assertNonOverlappingWithGaps(
@@ -364,6 +394,7 @@ class UiIconControlsTest {
         val coreRoot = findCoreSrcMain()
         val pureFiles = listOf(
             "ui/BastionUiControls.kt",
+            "ui/CampaignJuiceControllers.kt",
             "ui/StartupSplashController.kt",
             "data/GameRepository.kt",
             "input/BastionInputController.kt",
@@ -404,6 +435,95 @@ class UiIconControlsTest {
         rmSplash.step(0.05f, reducedMotion = true)
         assertEquals(1f, rmSplash.contentAlpha, 0.001f)
         assertEquals(1f, rmSplash.contentScale, 0.001f)
+    }
+
+    @Test
+    fun victoryCelebrationSequentialPopsAudioCuesAndReducedMotionWork() {
+        val cues = ArrayList<CelebrationCue>(4)
+        val cel = VictoryCelebrationController()
+        cel.begin(stars = 3, hasUnlockBanner = true, reducedMotion = false)
+
+        assertFalse("Star 1 waits for initial delay", cel.isStarVisible(0))
+        assertEquals(0f, cel.starScale(0), 0.001f)
+        assertFalse(cel.isUnlockVisible)
+
+        cel.step(0.20f, reducedMotion = false)
+        assertTrue("Star 1 popped", cel.isStarVisible(0))
+        assertTrue("Star 1 scales in with pop", cel.starScale(0) > 0f)
+        assertFalse("Star 2 not yet popped", cel.isStarVisible(1))
+        cel.drainCues(cues)
+        assertEquals(listOf(CelebrationCue.STAR_1), cues)
+        cues.clear()
+
+        // Advance to Star 2
+        cel.step(0.40f, reducedMotion = false)
+        assertTrue(cel.isStarVisible(1))
+        assertFalse(cel.isStarVisible(2))
+        cel.drainCues(cues)
+        assertEquals(listOf(CelebrationCue.STAR_2), cues)
+        cues.clear()
+
+        // Advance to Star 3
+        cel.step(0.36f, reducedMotion = false)
+        assertTrue(cel.isStarVisible(2))
+        assertFalse(cel.isUnlockVisible)
+        cel.drainCues(cues)
+        assertEquals(listOf(CelebrationCue.STAR_3), cues)
+        cues.clear()
+
+        // Advance past unlock pop
+        cel.step(0.50f, reducedMotion = false)
+        assertTrue("Unlock banner popped after final star", cel.isUnlockVisible)
+        cel.drainCues(cues)
+        assertEquals(listOf(CelebrationCue.UNLOCK_FANFARE), cues)
+        cues.clear()
+
+        // Confirm sparkles spawned during animation
+        assertTrue(cel.sparkleActive.any { it })
+
+        // Reduced motion collapses instantly with zero sparkles and single tasteful cue
+        val rmCel = VictoryCelebrationController()
+        rmCel.begin(stars = 3, hasUnlockBanner = true, reducedMotion = true)
+        assertTrue(rmCel.isStarVisible(0) && rmCel.isStarVisible(1) && rmCel.isStarVisible(2))
+        assertEquals(1f, rmCel.starScale(0), 0.001f)
+        assertEquals(1f, rmCel.starScale(1), 0.001f)
+        assertEquals(1f, rmCel.starScale(2), 0.001f)
+        assertTrue(rmCel.isUnlockVisible)
+        assertEquals(1f, rmCel.unlockScale, 0.001f)
+        assertFalse("Reduced motion emits zero sparkles", rmCel.sparkleActive.any { it })
+        rmCel.drainCues(cues)
+        assertEquals(listOf(CelebrationCue.UNLOCK_FANFARE), cues)
+    }
+
+    @Test
+    fun stageIntroBannerFadesOutAfterDurationAndHonorsReducedMotion() {
+        val intro = StageIntroBannerController()
+        intro.show(CampaignCatalog.levelByCode("1-3"))
+        assertTrue(intro.isActive)
+        assertEquals("1-3", intro.stageCode)
+        assertEquals("NEW: FLAK TURRET", intro.callout)
+
+        intro.step(0.11f, reducedMotion = false)
+        assertTrue("Fading in", intro.alpha > 0f && intro.alpha < 1f)
+        assertTrue("Sliding in", intro.slideOffsetY > 0f)
+
+        intro.step(0.8f, reducedMotion = false)
+        assertEquals(1f, intro.alpha, 0.001f)
+        assertEquals(0f, intro.slideOffsetY, 0.001f)
+
+        intro.step(1.1f, reducedMotion = false)
+        assertTrue("Fading out cleanly near end", intro.alpha < 1f && intro.isActive)
+
+        intro.step(0.4f, reducedMotion = false)
+        assertFalse("Banner finishes after ~2.2s", intro.isActive)
+
+        val rmIntro = StageIntroBannerController()
+        rmIntro.show(CampaignCatalog.levelByCode("2-1"))
+        rmIntro.step(0.05f, reducedMotion = true)
+        assertEquals(1f, rmIntro.alpha, 0.001f)
+        assertEquals(0f, rmIntro.slideOffsetY, 0.001f)
+        assertTrue(rmIntro.dismiss())
+        assertFalse(rmIntro.isActive)
     }
 
     private fun assertTouchFloor(
