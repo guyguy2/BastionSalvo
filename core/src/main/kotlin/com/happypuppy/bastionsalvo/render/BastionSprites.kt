@@ -44,6 +44,7 @@ class BastionSprites {
     val flagRed: Texture = loadSprite("flag_red")
     val crewBlue: Texture? = loadOptionalSprite("crew_blue")
     val crewRed: Texture? = loadOptionalSprite("crew_red")
+    val happyPuppyLogo: Texture? = loadOptionalAsset("images/happy_puppy_logo.png")
 
     val fxRivetSparkStrip: Texture = loadSprite("fx_rivet_spark")
     val rivetSparkFrames: Array<TextureRegion> = run {
@@ -87,8 +88,11 @@ class BastionSprites {
         return tex
     }
 
-    private fun loadOptionalSprite(key: String): Texture? {
-        val file = Gdx.files.internal("sprites/$key.png")
+    private fun loadOptionalSprite(key: String): Texture? =
+        loadOptionalAsset("sprites/$key.png")
+
+    private fun loadOptionalAsset(path: String): Texture? {
+        val file = Gdx.files.internal(path)
         if (!file.exists()) return null
         val tex = Texture(file).apply {
             setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
