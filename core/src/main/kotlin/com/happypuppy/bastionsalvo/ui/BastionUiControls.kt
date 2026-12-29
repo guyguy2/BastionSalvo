@@ -1,5 +1,7 @@
 package com.happypuppy.bastionsalvo.ui
 
+import com.happypuppy.bastionsalvo.sim.BastionMatchState
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.ModuleType
 import com.happypuppy.bastionsalvo.sim.Tuning
@@ -124,6 +126,8 @@ object BastionUiControls {
 
     val RIVAL_SELECT_BACK = IconControlSpec("rival_select_back", "Back to title screen", ControlPresentationTier.ICON_ONLY)
     val RIVAL_SELECT_CLOSE = IconControlSpec("rival_select_close", "Close rival select", ControlPresentationTier.ICON_ONLY)
+    val STAGE_MAP_BACK = IconControlSpec("stage_map_back", "Back to title screen", ControlPresentationTier.ICON_ONLY)
+    val STAGE_MAP_CLOSE = IconControlSpec("stage_map_close", "Close campaign stage map", ControlPresentationTier.ICON_ONLY)
     val SETTINGS_CLOSE = IconControlSpec("settings_close", "Close settings", ControlPresentationTier.ICON_ONLY)
     val ABOUT_CLOSE = IconControlSpec("about_close", "Close about", ControlPresentationTier.ICON_ONLY)
     val HELP_CLOSE = IconControlSpec("help_close", "Close tactical guide", ControlPresentationTier.ICON_ONLY)
@@ -152,10 +156,22 @@ object BastionUiControls {
     val RIVAL_ECO_BARON = IconControlSpec("rival_eco_baron", "Select rival commander Eco Baron", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
     val RIVAL_GRAND_MARSHAL = IconControlSpec("rival_grand_marshal", "Select rival commander Grand Marshal", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
 
+    val CHAPTER_TAB_1 = IconControlSpec("chapter_tab_1", "Select Chapter 1 Sunlit Meadow", ControlPresentationTier.ICON_AND_LABEL, minSize = 48f)
+    val CHAPTER_TAB_2 = IconControlSpec("chapter_tab_2", "Select Chapter 2 Windy Ridge", ControlPresentationTier.ICON_AND_LABEL, minSize = 48f)
+    val CHAPTER_TAB_3 = IconControlSpec("chapter_tab_3", "Select Chapter 3 Brass Foundry", ControlPresentationTier.ICON_AND_LABEL, minSize = 48f)
+
+    val STAGE_TILE_1 = IconControlSpec("stage_tile_1", "Select campaign stage 1 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+    val STAGE_TILE_2 = IconControlSpec("stage_tile_2", "Select campaign stage 2 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+    val STAGE_TILE_3 = IconControlSpec("stage_tile_3", "Select campaign stage 3 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+    val STAGE_TILE_4 = IconControlSpec("stage_tile_4", "Select campaign stage 4 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+    val STAGE_TILE_5 = IconControlSpec("stage_tile_5", "Select campaign stage 5 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+    val STAGE_TILE_6 = IconControlSpec("stage_tile_6", "Select campaign boss stage 6 of chapter", ControlPresentationTier.ICON_AND_LABEL, minSize = 64f)
+
     // --- Tier 3: Text CTAs, confirm/cancel pairs, settings toggles & links ---
-    val TITLE_PLAY = IconControlSpec("title_play", "Play campaign duel against next rival", ControlPresentationTier.TEXT_CTA, minSize = 52f)
+    val TITLE_PLAY = IconControlSpec("title_play", "Open campaign stage map", ControlPresentationTier.TEXT_CTA, minSize = 52f)
     val TITLE_SKIRMISH = IconControlSpec("title_skirmish", "Choose any rival commander for skirmish", ControlPresentationTier.TEXT_CTA, minSize = 52f)
 
+    val STAGE_MAP_PLAY = IconControlSpec("stage_map_play", "Launch selected campaign stage", ControlPresentationTier.TEXT_CTA, minSize = 52f)
     val RIVAL_SELECT_FIGHT = IconControlSpec("rival_select_fight", "Start match against selected rival commander", ControlPresentationTier.TEXT_CTA, minSize = 52f)
 
     val PAUSE_RESUME = IconControlSpec("pause_resume", "Resume match", ControlPresentationTier.TEXT_CTA, minSize = 52f)
@@ -212,19 +228,31 @@ object BastionUiControls {
         CommanderId.GRAND_MARSHAL -> RIVAL_GRAND_MARSHAL
     }
 
+    val CHAPTER_TAB_SPECS: List<IconControlSpec> = listOf(
+        CHAPTER_TAB_1, CHAPTER_TAB_2, CHAPTER_TAB_3,
+    )
+
+    val STAGE_TILE_SPECS: List<IconControlSpec> = listOf(
+        STAGE_TILE_1, STAGE_TILE_2, STAGE_TILE_3, STAGE_TILE_4, STAGE_TILE_5, STAGE_TILE_6,
+    )
+
     val ALL: List<IconControlSpec> = listOf(
         // Tier 1
         HUD_PAUSE, HUD_SPEED, HUD_MUTE, HUD_HELP, HUD_SETTINGS,
         TITLE_MUTE, TITLE_HELP, TITLE_SETTINGS, TITLE_ABOUT,
         RIVAL_SELECT_BACK, RIVAL_SELECT_CLOSE,
+        STAGE_MAP_BACK, STAGE_MAP_CLOSE,
         SETTINGS_CLOSE, ABOUT_CLOSE, HELP_CLOSE, POPOVER_CLOSE,
         // Tier 2
         MOD_MORTAR, MOD_CANNON, MOD_FLAK, MOD_SHIELD, MOD_REPAIR, MOD_DYNAMO,
         ABILITY_SALVO_SYNC, ABILITY_PATCH,
         SLOT_UPGRADE, SLOT_REPAIR_PRIORITY, SLOT_TARGET, SLOT_SCRAP,
         RIVAL_CADET, RIVAL_SHELL_RUSHER, RIVAL_IRON_TURTLE, RIVAL_FLAK_ACE, RIVAL_ECO_BARON, RIVAL_GRAND_MARSHAL,
+        CHAPTER_TAB_1, CHAPTER_TAB_2, CHAPTER_TAB_3,
+        STAGE_TILE_1, STAGE_TILE_2, STAGE_TILE_3, STAGE_TILE_4, STAGE_TILE_5, STAGE_TILE_6,
         // Tier 3
         TITLE_PLAY, TITLE_SKIRMISH,
+        STAGE_MAP_PLAY,
         RIVAL_SELECT_FIGHT,
         PAUSE_RESUME, PAUSE_RETRY, PAUSE_SETTINGS, PAUSE_HELP, PAUSE_MAIN_MENU,
         MATCH_OVER_RETRY, MATCH_OVER_NEXT_RIVAL, MATCH_OVER_MAIN_MENU,
@@ -301,6 +329,7 @@ object BastionUiLayout {
         val barH: Float,
         val munitionsPill: HitRect,
         val powerPill: HitRect,
+        val windPill: HitRect,
         val timerPill: HitRect,
         val speedBtn: HitRect,
         val pauseBtn: HitRect,
@@ -343,11 +372,19 @@ object BastionUiLayout {
         val timerX = desiredTimerX.coerceIn(leftEnd, (rightStart - timerW).coerceAtLeast(leftEnd))
         val timerPill = HitRect(timerX, barY + (barH - timerH) * 0.5f, timerW, timerH)
 
+        // Compact non-interactive wind indicator pill nestled cleanly between powerPill and timerPill.
+        val windAvail = timerPill.x - gap - leftEnd
+        val windW = 112f.coerceAtMost(windAvail.coerceAtLeast(0f))
+        val windH = 38f
+        val windX = leftEnd + (windAvail - windW) * 0.5f
+        val windPill = HitRect(windX, barY + (barH - windH) * 0.5f, windW, windH)
+
         return TopHudGeometry(
             barY = barY,
             barH = barH,
             munitionsPill = munitionsPill,
             powerPill = powerPill,
+            windPill = windPill,
             timerPill = timerPill,
             speedBtn = speedBtn,
             pauseBtn = pauseBtn,
@@ -366,12 +403,25 @@ object BastionUiLayout {
         val patchBtn: HitRect,
     )
 
-    fun bottomTray(
+    data class ProgressiveBottomTrayGeometry(
+        val trayY: Float,
+        val trayH: Float,
+        val visibleModules: List<ModuleType>,
+        val moduleRects: List<HitRect>,
+        val dividerX: Float?,
+        val salvoBtn: HitRect?,
+        val patchBtn: HitRect?,
+    )
+
+    fun progressiveBottomTray(
         worldW: Float,
         safeBottom: Float = 0f,
         safeLeft: Float = 0f,
         safeRight: Float = 0f,
-    ): BottomTrayGeometry {
+        unlockedModules: Set<ModuleType> = BastionMatchState.ALL_MODULES,
+        salvoUnlocked: Boolean = true,
+        patchUnlocked: Boolean = true,
+    ): ProgressiveBottomTrayGeometry {
         val trayH = BOTTOM_TRAY_HEIGHT
         val trayY = safeBottom
         val cardH = 74f
@@ -381,33 +431,91 @@ object BastionUiLayout {
         val dividerGap = 18f
         val abilityGap = 10f
 
-        val availW = (worldW - safeLeft - safeRight - margin * 2f).coerceAtLeast(560f)
-        val fixedGaps = modGap * 5f + dividerGap + abilityGap
-        val flexW = (availW - fixedGaps).coerceAtLeast(48f * 8f)
-        val totalWeight = 6f * 1.0f + 2f * 1.12f
-        val modW = kotlin.math.floor(flexW / totalWeight).coerceIn(68f, 108f)
+        val visibleMods = ArrayList<ModuleType>(6)
+        for (i in MODULE_ORDER.indices) {
+            val type = MODULE_ORDER[i]
+            if (type in unlockedModules) visibleMods.add(type)
+        }
+        val modCount = visibleMods.size
+        val abilityCount = (if (salvoUnlocked) 1 else 0) + (if (patchUnlocked) 1 else 0)
+        val hasDivider = modCount > 0 && abilityCount > 0
+
+        val availW = (worldW - safeLeft - safeRight - margin * 2f).coerceAtLeast(320f)
+        val modGaps = if (modCount > 1) modGap * (modCount - 1) else 0f
+        val abGaps = if (abilityCount > 1) abilityGap * (abilityCount - 1) else 0f
+        val divSpace = if (hasDivider) dividerGap else 0f
+        val fixedGaps = modGaps + abGaps + divSpace
+
+        val flexW = (availW - fixedGaps).coerceAtLeast(48f * (modCount + abilityCount).coerceAtLeast(1))
+        val totalWeight = modCount * 1.0f + abilityCount * 1.12f
+        val rawModW = if (totalWeight > 0f) kotlin.math.floor(flexW / totalWeight) else 88f
+        val modW = rawModW.coerceIn(68f, 108f)
         val abilityW = kotlin.math.floor(modW * 1.12f).coerceIn(76f, 120f)
-        val totalUsed = modW * 6f + modGap * 5f + dividerGap + abilityW * 2f + abilityGap
+
+        val totalUsed = modW * modCount + modGaps + divSpace + abilityW * abilityCount + abGaps
         val startX = kotlin.math.floor(safeLeft + margin + (availW - totalUsed) * 0.5f)
 
-        val modules = ArrayList<HitRect>(6)
+        val moduleRects = ArrayList<HitRect>(modCount)
         var curX = startX
-        for (i in 0 until 6) {
-            modules.add(HitRect(curX, cardY, modW, cardH))
-            curX += modW + if (i < 5) modGap else 0f
+        for (i in 0 until modCount) {
+            moduleRects.add(HitRect(curX, cardY, modW, cardH))
+            curX += modW + if (i < modCount - 1) modGap else 0f
         }
-        val dividerX = curX + dividerGap * 0.5f
-        curX += dividerGap
-        val salvoBtn = HitRect(curX, cardY, abilityW, cardH)
-        val patchBtn = HitRect(curX + abilityW + abilityGap, cardY, abilityW, cardH)
 
-        return BottomTrayGeometry(
+        val dividerX: Float?
+        if (hasDivider) {
+            dividerX = curX + dividerGap * 0.5f
+            curX += dividerGap
+        } else {
+            dividerX = null
+        }
+
+        val salvoBtn = if (salvoUnlocked) {
+            val rect = HitRect(curX, cardY, abilityW, cardH)
+            curX += abilityW + if (patchUnlocked) abilityGap else 0f
+            rect
+        } else {
+            null
+        }
+        val patchBtn = if (patchUnlocked) {
+            HitRect(curX, cardY, abilityW, cardH)
+        } else {
+            null
+        }
+
+        return ProgressiveBottomTrayGeometry(
             trayY = trayY,
             trayH = trayH,
-            moduleRects = modules,
+            visibleModules = visibleMods,
+            moduleRects = moduleRects,
             dividerX = dividerX,
             salvoBtn = salvoBtn,
             patchBtn = patchBtn,
+        )
+    }
+
+    fun bottomTray(
+        worldW: Float,
+        safeBottom: Float = 0f,
+        safeLeft: Float = 0f,
+        safeRight: Float = 0f,
+    ): BottomTrayGeometry {
+        val full = progressiveBottomTray(
+            worldW = worldW,
+            safeBottom = safeBottom,
+            safeLeft = safeLeft,
+            safeRight = safeRight,
+            unlockedModules = BastionMatchState.ALL_MODULES,
+            salvoUnlocked = true,
+            patchUnlocked = true,
+        )
+        return BottomTrayGeometry(
+            trayY = full.trayY,
+            trayH = full.trayH,
+            moduleRects = full.moduleRects,
+            dividerX = full.dividerX ?: (worldW * 0.5f),
+            salvoBtn = full.salvoBtn ?: HitRect(),
+            patchBtn = full.patchBtn ?: HitRect(),
         )
     }
 
@@ -415,7 +523,7 @@ object BastionUiLayout {
         val card: HitRect,
         val headerY: Float,
         val closeX: HitRect,
-        val upgradeBtn: HitRect,
+        val upgradeBtn: HitRect?,
         val repairPriorityBtn: HitRect,
         val targetBtn: HitRect?,
         val scrapBtn: HitRect,
@@ -431,13 +539,15 @@ object BastionUiLayout {
         safeBottom: Float = 0f,
         safeLeft: Float = 0f,
         safeRight: Float = 0f,
+        tier2Unlocked: Boolean = true,
     ): SlotPopoverGeometry {
         val btnW = 76f
         val btnH = 54f
         val gap = 8f
         val pad = 10f
-        val count = if (isWeapon) 4 else 3
-        val cardW = count * btnW + (count - 1) * gap + pad * 2f
+        val count = (if (tier2Unlocked) 1 else 0) + 1 + (if (isWeapon) 1 else 0) + 1
+        val rawCardW = count * btnW + (count - 1) * gap + pad * 2f
+        val cardW = rawCardW.coerceAtLeast(216f) // Keeps header title clear of 48u close X
         val headerH = 50f // Fits 48u close X cleanly with clearance
         val cardH = headerH + btnH + pad + 8f
 
@@ -452,10 +562,16 @@ object BastionUiLayout {
         val closeSize = 48f
         val closeX = HitRect(card.x + card.w - closeSize - 2f, card.y + card.h - closeSize - 2f, closeSize, closeSize)
         val rowY = card.y + pad
+        val rowUsedW = count * btnW + (count - 1) * gap
 
-        var bx = card.x + pad
-        val upgradeBtn = HitRect(bx, rowY, btnW, btnH)
-        bx += btnW + gap
+        var bx = card.x + (cardW - rowUsedW) * 0.5f
+        val upgradeBtn = if (tier2Unlocked) {
+            val rect = HitRect(bx, rowY, btnW, btnH)
+            bx += btnW + gap
+            rect
+        } else {
+            null
+        }
         val repairBtn = HitRect(bx, rowY, btnW, btnH)
         bx += btnW + gap
         val targetBtn = if (isWeapon) {
@@ -532,6 +648,80 @@ object BastionUiLayout {
             playBtn = HitRect(bannerCard.x + 30f, btnY, btnW, 60f),
             skirmishBtn = HitRect(bannerCard.x + 30f + btnW + 12f, btnY, btnW, 60f),
             footerY = bannerCard.y + 22f,
+        )
+    }
+
+    data class StageMapGeometry(
+        val card: HitRect,
+        val backBtn: HitRect,
+        val closeX: HitRect,
+        val starBadge: HitRect,
+        val titleY: Float,
+        val chapterTabs: List<HitRect>,
+        val stageTiles: List<HitRect>,
+        val detailStrip: HitRect,
+        val playBtn: HitRect,
+    )
+
+    fun stageMap(
+        worldW: Float,
+        worldH: Float,
+        safeTop: Float = 0f,
+        safeBottom: Float = 0f,
+        safeLeft: Float = 0f,
+        safeRight: Float = 0f,
+    ): StageMapGeometry {
+        val card = safeCenterCard(848f, 478f, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
+        val backBtn = HitRect(card.x + 12f, card.y + card.h - 60f, 48f, 48f)
+        val closeX = HitRect(card.x + card.w - 60f, card.y + card.h - 60f, 48f, 48f)
+        val starBadge = HitRect(closeX.x - 10f - 118f, closeX.y + 4f, 118f, 40f)
+
+        val padX = 20f
+        val innerW = card.w - padX * 2f
+
+        // Chapter selector tab row (`CH 1 MEADOW`, `CH 2 RIDGE`, `CH 3 FOUNDRY`)
+        val tabGap = 10f
+        val tabH = 50f
+        val tabY = closeX.y - 10f - tabH
+        val tabW = (innerW - tabGap * 2f) / 3f
+        val chapterTabs = List(ChapterTheme.entries.size) { i ->
+            HitRect(card.x + padX + i * (tabW + tabGap), tabY, tabW, tabH)
+        }
+
+        // Pre-launch detail strip + PLAY button
+        val playBtnW = 192f
+        val playBtnH = 56f
+        val playBtn = HitRect(card.x + card.w - padX - playBtnW, card.y + 16f, playBtnW, playBtnH)
+        val detailStrip = HitRect(card.x + padX, card.y + 16f, innerW - playBtnW - 12f, playBtnH)
+
+        // 2x3 grid of 6 numbered stage tiles (`1-1`..`1-6`, etc.)
+        val cols = 3
+        val rows = 2
+        val tileGap = 10f
+        val tileW = (innerW - tileGap * (cols - 1)) / cols
+        val gridTop = tabY - 12f
+        val gridBottom = playBtn.y + playBtn.h + 12f
+        val tileH = (((gridTop - gridBottom) - tileGap) / rows).coerceIn(82f, 132f)
+        val totalGridH = tileH * rows + tileGap
+        val startTopY = gridBottom + (gridTop - gridBottom + totalGridH) * 0.5f - tileH
+
+        val stageTiles = ArrayList<HitRect>(6)
+        for (i in 0 until 6) {
+            val r = i / cols
+            val c = i % cols
+            stageTiles.add(HitRect(card.x + padX + c * (tileW + tileGap), startTopY - r * (tileH + tileGap), tileW, tileH))
+        }
+
+        return StageMapGeometry(
+            card = card,
+            backBtn = backBtn,
+            closeX = closeX,
+            starBadge = starBadge,
+            titleY = closeX.centerY,
+            chapterTabs = chapterTabs,
+            stageTiles = stageTiles,
+            detailStrip = detailStrip,
+            playBtn = playBtn,
         )
     }
 

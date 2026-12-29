@@ -41,6 +41,7 @@ enum class Side {
 
 enum class GamePhase {
     TITLE,
+    STAGE_MAP,
     RIVAL_SELECT,
     PLAYING,
     PAUSED,

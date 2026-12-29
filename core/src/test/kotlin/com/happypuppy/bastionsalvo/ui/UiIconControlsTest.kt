@@ -1,5 +1,7 @@
 package com.happypuppy.bastionsalvo.ui
 
+import com.happypuppy.bastionsalvo.sim.CampaignCatalog
+import com.happypuppy.bastionsalvo.sim.ModuleType
 import com.happypuppy.bastionsalvo.sim.Tuning
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -39,6 +41,8 @@ class UiIconControlsTest {
             BastionUiControls.TITLE_ABOUT,
             BastionUiControls.RIVAL_SELECT_BACK,
             BastionUiControls.RIVAL_SELECT_CLOSE,
+            BastionUiControls.STAGE_MAP_BACK,
+            BastionUiControls.STAGE_MAP_CLOSE,
             BastionUiControls.SETTINGS_CLOSE,
             BastionUiControls.ABOUT_CLOSE,
             BastionUiControls.HELP_CLOSE,
@@ -48,7 +52,11 @@ class UiIconControlsTest {
         }
 
         // Tier 2: icon + short label/cost/cooldown controls
-        for (spec in BastionUiControls.MODULE_SPECS + BastionUiControls.RIVAL_SPECS + listOf(
+        for (spec in BastionUiControls.MODULE_SPECS +
+            BastionUiControls.RIVAL_SPECS +
+            BastionUiControls.CHAPTER_TAB_SPECS +
+            BastionUiControls.STAGE_TILE_SPECS +
+            listOf(
             BastionUiControls.ABILITY_SALVO_SYNC,
             BastionUiControls.ABILITY_PATCH,
             BastionUiControls.SLOT_UPGRADE,
@@ -63,6 +71,7 @@ class UiIconControlsTest {
         for (spec in listOf(
             BastionUiControls.TITLE_PLAY,
             BastionUiControls.TITLE_SKIRMISH,
+            BastionUiControls.STAGE_MAP_PLAY,
             BastionUiControls.PAUSE_RESUME,
             BastionUiControls.PAUSE_RETRY,
             BastionUiControls.PAUSE_MAIN_MENU,
@@ -105,6 +114,17 @@ class UiIconControlsTest {
             }
             assertFalse("powerPill overlaps timerPill", top.powerPill.overlaps(top.timerPill))
             assertFalse("timerPill overlaps speedBtn", top.timerPill.overlaps(top.speedBtn))
+            assertFalse("powerPill overlaps windPill", top.powerPill.overlaps(top.windPill))
+            assertFalse("windPill overlaps timerPill", top.windPill.overlaps(top.timerPill))
+            assertTrue("windPill fits comfortably", top.windPill.w >= 72f)
+            assertTrue(
+                "powerPill-windPill gap >= 8",
+                top.windPill.x - (top.powerPill.x + top.powerPill.w) >= BastionUiControls.MIN_CONTROL_GAP,
+            )
+            assertTrue(
+                "windPill-timerPill gap >= 8",
+                top.timerPill.x - (top.windPill.x + top.windPill.w) >= BastionUiControls.MIN_CONTROL_GAP,
+            )
 
             val tray = BastionUiLayout.bottomTray(w, sBot, sLeft, sRight)
             val allTrayItems = tray.moduleRects + listOf(tray.salvoBtn, tray.patchBtn)
@@ -148,6 +168,23 @@ class UiIconControlsTest {
             assertNonOverlappingWithGaps(rivals.rivalCards, "rival cards ${w}x${h}")
             assertTrue("rival back clears title", rivals.backBtn.x + rivals.backBtn.w < rivals.card.centerX - 100f)
             assertTrue("rival close clears title", rivals.card.centerX + 100f < rivals.closeX.x)
+
+            val stageMap = BastionUiLayout.stageMap(w, h, sTop, sBot, sLeft, sRight)
+            assertTouchFloor(stageMap.backBtn, "stageMap back")
+            assertTouchFloor(stageMap.closeX, "stageMap close")
+            assertTouchFloor(stageMap.playBtn, "stageMap play")
+            assertEquals(3, stageMap.chapterTabs.size)
+            assertEquals(6, stageMap.stageTiles.size)
+            assertNonOverlappingWithGaps(stageMap.chapterTabs, "stageMap chapterTabs ${w}x${h}")
+            assertNonOverlappingWithGaps(stageMap.stageTiles, "stageMap stageTiles ${w}x${h}")
+            assertFalse("stageMap starBadge overlaps closeX", stageMap.starBadge.overlaps(stageMap.closeX))
+            assertTrue(
+                "stageMap starBadge clears closeX",
+                stageMap.closeX.x - (stageMap.starBadge.x + stageMap.starBadge.w) >= BastionUiControls.MIN_CONTROL_GAP,
+            )
+            assertFalse("stageMap detailStrip overlaps playBtn", stageMap.detailStrip.overlaps(stageMap.playBtn))
+            assertTrue("stageMap back clears tabs", stageMap.backBtn.y >= stageMap.chapterTabs.first().y + stageMap.chapterTabs.first().h + 8f)
+            assertTrue("stageMap tabs clear tiles", stageMap.chapterTabs.first().y >= stageMap.stageTiles.first().y + stageMap.stageTiles.first().h + 8f)
 
             val pause = BastionUiLayout.pause(w, h, sTop, sBot, sLeft, sRight)
             assertNonOverlappingWithGaps(
@@ -204,11 +241,86 @@ class UiIconControlsTest {
                 worldW = w, worldH = h, safeTop = sTop, safeBottom = sBot, safeLeft = sLeft, safeRight = sRight,
             )
             assertNonOverlappingWithGaps(
-                listOf(
+                listOfNotNull(
                     supportPop.closeX, supportPop.upgradeBtn, supportPop.repairPriorityBtn, supportPop.scrapBtn,
                 ),
                 "support popover ${w}x${h}",
             )
+
+            val gatedWeaponPop = BastionUiLayout.slotActionPopover(
+                anchorSlotCenterX = 146f, anchorSlotTopY = 200f, isWeapon = true,
+                worldW = w, worldH = h, safeTop = sTop, safeBottom = sBot, safeLeft = sLeft, safeRight = sRight,
+                tier2Unlocked = false,
+            )
+            assertEquals("Tier-2 upgrade hidden on 1-1..1-5", null, gatedWeaponPop.upgradeBtn)
+            assertNonOverlappingWithGaps(
+                listOfNotNull(
+                    gatedWeaponPop.closeX, gatedWeaponPop.repairPriorityBtn,
+                    gatedWeaponPop.targetBtn, gatedWeaponPop.scrapBtn,
+                ),
+                "gated weapon popover ${w}x${h}",
+            )
+
+            val gatedSupportPop = BastionUiLayout.slotActionPopover(
+                anchorSlotCenterX = 146f, anchorSlotTopY = 200f, isWeapon = false,
+                worldW = w, worldH = h, safeTop = sTop, safeBottom = sBot, safeLeft = sLeft, safeRight = sRight,
+                tier2Unlocked = false,
+            )
+            assertEquals("Tier-2 upgrade hidden on support 1-1..1-5", null, gatedSupportPop.upgradeBtn)
+            assertNonOverlappingWithGaps(
+                listOf(
+                    gatedSupportPop.closeX, gatedSupportPop.repairPriorityBtn, gatedSupportPop.scrapBtn,
+                ),
+                "gated support popover ${w}x${h}",
+            )
+            assertTrue(
+                "gated support popover keeps header room clear of closeX",
+                gatedSupportPop.card.w - 48f >= 140f,
+            )
+        }
+    }
+
+    @Test
+    fun chapterOneProgressiveBottomTrayGatesControlsAndKeepsTouchFloors() {
+        val expectedCounts = listOf(1, 2, 3, 4, 5, 6)
+        for (stageIdx in 0 until 6) {
+            val level = CampaignCatalog.levelByIndex(stageIdx)
+            val tray = BastionUiLayout.progressiveBottomTray(
+                worldW = 960f,
+                unlockedModules = level.unlockedModules,
+                salvoUnlocked = level.salvoSyncUnlocked,
+                patchUnlocked = level.emergencyPatchUnlocked,
+            )
+            assertEquals("${level.code} visible module count", expectedCounts[stageIdx], tray.visibleModules.size)
+            assertEquals("${level.code} module rect count", expectedCounts[stageIdx], tray.moduleRects.size)
+
+            when (level.code) {
+                "1-1" -> {
+                    assertEquals(listOf(ModuleType.LIGHT_MORTAR), tray.visibleModules)
+                    assertEquals(null, tray.salvoBtn)
+                    assertEquals(null, tray.patchBtn)
+                    assertEquals(null, tray.dividerX)
+                }
+                "1-5" -> {
+                    assertEquals(null, tray.salvoBtn)
+                    assertTrue("1-5 unlocks Emergency Patch", tray.patchBtn != null)
+                    assertTrue("1-5 shows divider before Patch", tray.dividerX != null)
+                }
+                "1-6" -> {
+                    assertTrue("1-6 unlocks Salvo Sync", tray.salvoBtn != null)
+                    assertTrue("1-6 unlocks Emergency Patch", tray.patchBtn != null)
+                    assertTrue("1-6 shows divider", tray.dividerX != null)
+                }
+            }
+
+            val allItems = tray.moduleRects + listOfNotNull(tray.salvoBtn, tray.patchBtn)
+            for (item in allItems) {
+                assertTouchFloor(item, "${level.code} tray item", minW = 68f, minH = 68f)
+            }
+            for (i in 0 until allItems.size - 1) {
+                val gap = allItems[i + 1].x - (allItems[i].x + allItems[i].w)
+                assertTrue("${level.code} tray gap $gap < 8", gap >= BastionUiControls.MIN_CONTROL_GAP)
+            }
         }
     }
 

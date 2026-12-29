@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.utils.viewport.ExtendViewport
 import com.happypuppy.bastionsalvo.sim.BastionMatchState
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.FortSlot
 import com.happypuppy.bastionsalvo.sim.FortState
 import com.happypuppy.bastionsalvo.sim.ModuleType
@@ -64,8 +65,29 @@ class BastionWorldRenderer(
     private val tintWhite = Color(1f, 1f, 1f, 1f)
     private val tintBackdrop = Color(0.96f, 0.97f, 0.98f, 1f)
     private val tintBackdropOverdrive = Color(1.0f, 0.94f, 0.85f, 1f)
+    private val tintBackdropRidge = Color(0.84f, 0.91f, 0.98f, 1f)
+    private val tintBackdropRidgeOverdrive = Color(0.93f, 0.88f, 0.82f, 1f)
+    private val tintBackdropFoundry = Color(1.0f, 0.82f, 0.62f, 1f)
+    private val tintBackdropFoundryOverdrive = Color(1.0f, 0.74f, 0.50f, 1f)
     private val tintHitFlash = Color(1.0f, 0.96f, 0.82f, 1f)
     private val tintTemp = Color(1f, 1f, 1f, 1f)
+
+    // Chapter 2 Windy Ridge & Chapter 3 Brass Foundry atmospheric colors (pre-allocated)
+    private val colRidgeSkyWash = Color(0.68f, 0.82f, 0.94f, 0.30f)
+    private val colRidgePeakFar = Color(0.51f, 0.66f, 0.78f, 0.44f)
+    private val colRidgePeakNear = Color(0.39f, 0.54f, 0.68f, 0.50f)
+    private val colRidgeCloud = Color(0.94f, 0.97f, 1.0f, 0.68f)
+    private val colRidgeCloudShadow = Color(0.64f, 0.76f, 0.87f, 0.34f)
+    private val colWindStreak = Color(0.95f, 0.99f, 1.0f, 0.52f)
+
+    private val colFoundrySkyWash = Color(0.86f, 0.56f, 0.28f, 0.24f)
+    private val colFoundryHorizonGlow = Color(1.0f, 0.58f, 0.18f, 0.26f)
+    private val colFoundryStack = Color(0.32f, 0.22f, 0.18f, 0.58f)
+    private val colFoundryStackTrim = Color(0.55f, 0.35f, 0.22f, 0.52f)
+    private val colFoundryWindow = Color(1.0f, 0.72f, 0.22f, 0.76f)
+    private val colFoundrySmoke = Color(0.45f, 0.36f, 0.30f, 0.26f)
+    private val colFoundryEmber = Color(1.0f, 0.66f, 0.18f, 0.82f)
+    private val colFoundryEmberCore = Color(1.0f, 0.92f, 0.58f, 0.88f)
 
     private val colInk = rgb(Tuning.INK_OUTLINE_HEX)
     private val colBrass = rgb(Tuning.BRASS_ACCENT_HEX)
@@ -117,6 +139,21 @@ class BastionWorldRenderer(
     private val arcXs = FloatArray(ARC_DOT_COUNT)
     private val arcYs = FloatArray(ARC_DOT_COUNT)
     private var fxSeed: Int = 1337
+
+    // Pre-allocated ambient FX seed tables for Ch 2 clouds/wind & Ch 3 foundry embers (zero render allocs).
+    private val cloudBaseXs = floatArrayOf(0.08f, 0.28f, 0.52f, 0.74f, 0.92f)
+    private val cloudBaseYs = floatArrayOf(422f, 386f, 444f, 398f, 434f)
+    private val cloudScales = floatArrayOf(1.10f, 0.85f, 1.25f, 0.92f, 0.78f)
+    private val windPhaseOffsets = FloatArray(WIND_STREAK_COUNT) { i -> (i * 0.37f) % 1f }
+    private val windYFrac = FloatArray(WIND_STREAK_COUNT) { i -> 0.34f + ((i * 29) % 100) / 100f * 0.52f }
+    private val windLenScale = FloatArray(WIND_STREAK_COUNT) { i -> 0.65f + ((i * 17) % 10) / 10f * 0.75f }
+    private val emberPhaseOffsets = FloatArray(EMBER_COUNT) { i -> (i * 0.41f) % 1f }
+    private val emberXFrac = FloatArray(EMBER_COUNT) { i -> 0.08f + ((i * 53) % 84) / 100f }
+    private val emberDrift = FloatArray(EMBER_COUNT) { i -> (((i * 23) % 21) - 10) * 1.8f }
+    private val emberSize = FloatArray(EMBER_COUNT) { i -> 1.6f + (i % 4) * 0.65f }
+    private val foundryStackXs = floatArrayOf(366f, 424f, 526f, 594f)
+    private val foundryStackHs = floatArrayOf(68f, 92f, 82f, 62f)
+    private val foundryStackWs = floatArrayOf(16f, 20f, 18f, 15f)
 
     // Pre-allocated unit region wrapper for flipped/unflipped draws without allocating.
     private val tmpRegion = TextureRegion()
@@ -294,15 +331,25 @@ class BastionWorldRenderer(
         // 1. BACKDROP PASS (SpriteBatch, cover-aspect scaled to fill ultra-wide screens)
         batch.projectionMatrix = viewport.camera.combined
         batch.begin()
-        batch.color = if (state.overdriveActive) tintBackdropOverdrive else tintBackdrop
+        batch.color = backdropTintFor(state.chapterTheme, state.overdriveActive)
         drawCoverBackdrop(batch, leftX, bottomY, worldW, worldH)
         batch.color = tintWhite
         batch.end()
 
-        // 2. FORT GROUNDING PASS (ShapeRenderer with GL_BLEND restored after SpriteBatch.end())
+        // 2. FORT GROUNDING & CHAPTER ATMOSPHERE PASS (ShapeRenderer with GL_BLEND restored)
         enableAlphaBlend()
         shapes.projectionMatrix = viewport.camera.combined
         shapes.begin(ShapeRenderer.ShapeType.Filled)
+
+        when (state.chapterTheme) {
+            ChapterTheme.SUNLIT_MEADOW -> Unit
+            ChapterTheme.WINDY_RIDGE -> drawWindyRidgeAtmosphere(
+                shapes, leftX, bottomY, worldW, worldH, state.windForce, hints,
+            )
+            ChapterTheme.BRASS_FOUNDRY -> drawBrassFoundryAtmosphere(
+                shapes, leftX, bottomY, worldW, worldH, hints,
+            )
+        }
 
         if (state.overdriveActive) {
             val pulse = if (hints.reducedMotion) 1f else 0.72f + 0.28f * sin(hints.animTime * 4.5f)
@@ -321,9 +368,9 @@ class BastionWorldRenderer(
         batch.begin()
         batch.color = tintWhite
 
-        // Waving faction pennant flags behind rear Core Reactors
-        drawFactionFlag(batch, state.playerFort, hints, shakeX, shakeY)
-        drawFactionFlag(batch, state.rivalFort, hints, shakeX, shakeY)
+        // Waving faction pennant flags behind rear Core Reactors (lean with Ch 2 windForce)
+        drawFactionFlag(batch, state.playerFort, state.windForce, hints, shakeX, shakeY)
+        drawFactionFlag(batch, state.rivalFort, state.windForce, hints, shakeX, shakeY)
 
         // Core Reactors
         drawCoreReactor(batch, state.playerFort, shakeX, shakeY)
@@ -349,10 +396,10 @@ class BastionWorldRenderer(
         enableAlphaBlend()
         shapes.begin(ShapeRenderer.ShapeType.Filled)
 
-        // Dotted target arcs (below shield rings and HP bars for clean reading)
+        // Dotted target arcs (below shield rings and HP bars for clean reading; wind curves Mortar arcs)
         if (hints.showTargetArcs) {
-            drawTargetArcs(shapes, state.playerFort, state.rivalFort, hints, shakeX, shakeY, isPlayer = true)
-            drawTargetArcs(shapes, state.rivalFort, state.playerFort, hints, shakeX, shakeY, isPlayer = false)
+            drawTargetArcs(shapes, state.playerFort, state.rivalFort, state.windForce, hints, shakeX, shakeY, isPlayer = true)
+            drawTargetArcs(shapes, state.rivalFort, state.playerFort, state.windForce, hints, shakeX, shakeY, isPlayer = false)
         }
         if (hints.isDraggingTarget) {
             drawDottedArc(
@@ -362,6 +409,7 @@ class BastionWorldRenderer(
                 hints.dragToX + shakeX,
                 hints.dragToY + shakeY,
                 highArc = false,
+                windForce = 0f,
                 color = colArcDrag,
                 dotRadius = 3.2f,
                 animOffset = if (hints.reducedMotion) 0f else hints.animTime * 1.4f,
@@ -396,6 +444,155 @@ class BastionWorldRenderer(
         drawFortBars(shapes, state.rivalFort, shakeX, shakeY)
 
         shapes.end()
+    }
+
+    private fun backdropTintFor(theme: ChapterTheme, overdrive: Boolean): Color = when (theme) {
+        ChapterTheme.SUNLIT_MEADOW -> if (overdrive) tintBackdropOverdrive else tintBackdrop
+        ChapterTheme.WINDY_RIDGE -> if (overdrive) tintBackdropRidgeOverdrive else tintBackdropRidge
+        ChapterTheme.BRASS_FOUNDRY -> if (overdrive) tintBackdropFoundryOverdrive else tintBackdropFoundry
+    }
+
+    private fun drawWindyRidgeAtmosphere(
+        shapes: ShapeRenderer,
+        leftX: Float,
+        bottomY: Float,
+        worldW: Float,
+        worldH: Float,
+        windForce: Float,
+        hints: BastionRenderHints,
+    ) {
+        // Cool mountain-ridge upper sky wash
+        shapes.color = colRidgeSkyWash
+        shapes.rect(leftX, bottomY + worldH * 0.44f, worldW, worldH * 0.56f)
+
+        // Distant alpine ridge silhouettes nestled behind the central valley bridge
+        val ridgeBaseY = 186f
+        shapes.color = colRidgePeakFar
+        shapes.triangle(280f, ridgeBaseY, 410f, 304f, 520f, ridgeBaseY)
+        shapes.triangle(440f, ridgeBaseY, 558f, 318f, 690f, ridgeBaseY)
+        shapes.color = colRidgePeakNear
+        shapes.triangle(330f, ridgeBaseY, 456f, 272f, 578f, ridgeBaseY)
+        shapes.triangle(510f, ridgeBaseY, 616f, 266f, 710f, ridgeBaseY)
+
+        // Drifting clouds telegraphed by windForce direction & speed
+        val anim = if (hints.reducedMotion) 0f else hints.animTime
+        val effectiveWind = if (abs(windForce) < 0.05f) 0.25f else windForce
+        val cloudSpan = worldW + 180f
+        for (i in cloudBaseXs.indices) {
+            val drift = (anim * effectiveWind * (24f + (i % 3) * 8f))
+            var cx = leftX - 90f + ((cloudBaseXs[i] * cloudSpan + drift) % cloudSpan)
+            if (cx < leftX - 90f) cx += cloudSpan
+            val cy = cloudBaseYs[i]
+            val sc = cloudScales[i]
+            shapes.color = colRidgeCloudShadow
+            shapes.ellipse(cx - 26f * sc, cy - 10f * sc, 56f * sc, 16f * sc, 14)
+            shapes.color = colRidgeCloud
+            shapes.circle(cx - 14f * sc, cy, 13f * sc, 12)
+            shapes.circle(cx + 2f * sc, cy + 5f * sc, 16f * sc, 12)
+            shapes.circle(cx + 18f * sc, cy, 12f * sc, 12)
+        }
+
+        // Directional horizontal wind streaks across the sky/valley
+        val windMag = abs(windForce).coerceIn(0f, 1f)
+        val drawWind = if (windMag >= 0.05f) windMag else 0.35f
+        val dir = if (windForce >= 0f) 1f else -1f
+        val streakAlpha = colWindStreak.a * (0.35f + 0.65f * drawWind)
+        val speed = (95f + 165f * drawWind) * dir
+        val span = worldW + 160f
+
+        for (i in 0 until WIND_STREAK_COUNT) {
+            val rawX = if (hints.reducedMotion) {
+                windPhaseOffsets[i] * span
+            } else {
+                (windPhaseOffsets[i] * span + anim * speed) % span
+            }
+            val wx = leftX - 80f + if (rawX < 0f) rawX + span else rawX
+            val wy = bottomY + worldH * windYFrac[i]
+            val len = (24f + 42f * drawWind) * windLenScale[i]
+            val edgeFade = (minOf((wx - leftX + 40f) / 120f, (leftX + worldW + 40f - wx) / 120f)).coerceIn(0f, 1f)
+            tintTemp.set(colWindStreak.r, colWindStreak.g, colWindStreak.b, streakAlpha * edgeFade)
+            shapes.color = tintTemp
+            shapes.rectLine(wx - dir * len * 0.5f, wy, wx + dir * len * 0.5f, wy, 2.2f)
+        }
+    }
+
+    private fun drawBrassFoundryAtmosphere(
+        shapes: ShapeRenderer,
+        leftX: Float,
+        bottomY: Float,
+        worldW: Float,
+        worldH: Float,
+        hints: BastionRenderHints,
+    ) {
+        val anim = if (hints.reducedMotion) 0f else hints.animTime
+
+        // Warm amber/copper highlands sky wash and lower furnace glow band
+        shapes.color = colFoundrySkyWash
+        shapes.rect(leftX, bottomY + worldH * 0.38f, worldW, worldH * 0.62f)
+        val glowPulse = if (hints.reducedMotion) 1f else 0.85f + 0.15f * sin(anim * 2.8f)
+        tintTemp.set(colFoundryHorizonGlow.r, colFoundryHorizonGlow.g, colFoundryHorizonGlow.b, colFoundryHorizonGlow.a * glowPulse)
+        shapes.color = tintTemp
+        shapes.rect(leftX, 178f, worldW, 92f)
+
+        // Distant silhouette smokestacks & gabled foundry roofs in the central valley horizon
+        val baseY = 186f
+        shapes.color = colFoundryStack
+        shapes.rect(342f, baseY, 276f, 34f)
+        // Sawtooth factory roofs
+        shapes.triangle(348f, baseY + 34f, 408f, baseY + 54f, 408f, baseY + 34f)
+        shapes.triangle(446f, baseY + 34f, 514f, baseY + 56f, 514f, baseY + 34f)
+        shapes.triangle(548f, baseY + 34f, 610f, baseY + 52f, 610f, baseY + 34f)
+
+        for (i in foundryStackXs.indices) {
+            val sx = foundryStackXs[i]
+            val sw = foundryStackWs[i]
+            val sh = foundryStackHs[i]
+            shapes.color = colFoundryStack
+            shapes.rect(sx, baseY + 28f, sw, sh)
+            shapes.color = colFoundryStackTrim
+            shapes.rect(sx - 2.5f, baseY + 28f + sh - 7f, sw + 5f, 7f)
+
+            // Subtle rising smoke plume from each stack
+            val topY = baseY + 28f + sh + 4f
+            for (p in 0 until 3) {
+                val u = if (hints.reducedMotion) {
+                    (p + 0.5f) / 3f
+                } else {
+                    ((anim * 0.22f + i * 0.19f + p / 3f) % 1f)
+                }
+                val px = sx + sw * 0.5f + u * 28f
+                val py = topY + u * 64f
+                val r = 6.5f + u * 11f
+                tintTemp.set(colFoundrySmoke.r, colFoundrySmoke.g, colFoundrySmoke.b, colFoundrySmoke.a * (1f - u * 0.85f))
+                shapes.color = tintTemp
+                shapes.circle(px, py, r, 10)
+            }
+        }
+
+        // Warm glowing furnace slits on the distant foundry silhouette
+        tintTemp.set(colFoundryWindow.r, colFoundryWindow.g, colFoundryWindow.b, colFoundryWindow.a * glowPulse)
+        shapes.color = tintTemp
+        for (i in 0 until 6) {
+            val wx = 360f + i * 44f
+            shapes.rect(wx, baseY + 12f, 12f, 12f)
+        }
+
+        // Subtle rising ember sparks across the sky (static faint motes when reducedMotion)
+        if (!hints.reducedMotion) {
+            for (i in 0 until EMBER_COUNT) {
+                val u = (emberPhaseOffsets[i] + anim * (0.14f + (i % 3) * 0.04f)) % 1f
+                val ex = leftX + worldW * emberXFrac[i] + sin(anim * 2.2f + i) * emberDrift[i]
+                val ey = 170f + u * 310f
+                val alpha = sin(u * MathUtils.PI).coerceIn(0f, 1f)
+                val sz = emberSize[i]
+                tintTemp.set(colFoundryEmber.r, colFoundryEmber.g, colFoundryEmber.b, colFoundryEmber.a * alpha)
+                shapes.color = tintTemp
+                shapes.circle(ex, ey, sz * 1.35f, 8)
+                tintTemp.set(colFoundryEmberCore.r, colFoundryEmberCore.g, colFoundryEmberCore.b, colFoundryEmberCore.a * alpha)
+                shapes.color = tintTemp
+                shapes.circle(ex, ey, sz * 0.65f, 6)
+            }
+        }
     }
 
     private fun drawCoverBackdrop(
@@ -553,6 +750,7 @@ class BastionWorldRenderer(
     private fun drawFactionFlag(
         batch: SpriteBatch,
         fort: FortState,
+        windForce: Float,
         hints: BastionRenderHints,
         sx: Float,
         sy: Float,
@@ -560,7 +758,15 @@ class BastionWorldRenderer(
         val tex = sprites.flagFor(fort.side)
         val h = 72f
         val w = h * (tex.width.toFloat() / tex.height.toFloat())
-        val sway = if (hints.reducedMotion) 0f else sin(hints.animTime * 3.1f + if (fort.side == Side.PLAYER) 0f else 1.4f) * 2.0f
+        // Lean pennants visibly in Chapter 2 wind direction & strength; keep flutter gated on !reducedMotion.
+        val windLean = -windForce * 18f
+        val flutterSpeed = 3.1f + abs(windForce) * 5.2f
+        val flutterAmp = 2.0f + abs(windForce) * 3.8f
+        val flutter = if (hints.reducedMotion) {
+            0f
+        } else {
+            sin(hints.animTime * flutterSpeed + if (fort.side == Side.PLAYER) 0f else 1.4f) * flutterAmp
+        }
         // Mount flagpoles clearly on the outer edge of each Core Reactor so HP bars stay unobstructed.
         val fx = if (fort.side == Side.PLAYER) {
             fort.core.x - 18f + sx
@@ -574,7 +780,7 @@ class BastionWorldRenderer(
             w * 0.5f, 4f,
             w, h,
             1f, 1f,
-            sway * 0.8f,
+            windLean + flutter * 0.8f,
             0, 0, tex.width, tex.height,
             false, false,
         )
@@ -816,6 +1022,7 @@ class BastionWorldRenderer(
         shapes: ShapeRenderer,
         attackerFort: FortState,
         defenderFort: FortState,
+        windForce: Float,
         hints: BastionRenderHints,
         sx: Float,
         sy: Float,
@@ -850,6 +1057,7 @@ class BastionWorldRenderer(
                 toX = tx + sx,
                 toY = ty + sy,
                 highArc = slot.moduleType == ModuleType.LIGHT_MORTAR,
+                windForce = windForce,
                 color = color,
                 dotRadius = dotR,
                 animOffset = animOffset + i * 0.13f,
@@ -864,11 +1072,12 @@ class BastionWorldRenderer(
         toX: Float,
         toY: Float,
         highArc: Boolean,
+        windForce: Float,
         color: Color,
         dotRadius: Float,
         animOffset: Float,
     ) {
-        computeArcSamples(fromX, fromY, toX, toY, highArc, arcXs, arcYs, ARC_DOT_COUNT, animOffset)
+        computeArcSamples(fromX, fromY, toX, toY, highArc, windForce, arcXs, arcYs, ARC_DOT_COUNT, animOffset)
         for (i in 0 until ARC_DOT_COUNT) {
             val t = i.toFloat() / (ARC_DOT_COUNT - 1).toFloat()
             val edgeFade = (minOf(t, 1f - t) * 4.5f).coerceIn(0.35f, 1f)
@@ -1207,7 +1416,8 @@ class BastionWorldRenderer(
     }
 
     /**
-     * Zero-allocation mirror of `BastionBallistics.solveArc` + dotted arc sampler.
+     * Zero-allocation mirror of `BastionBallistics.solveArcInto` + dotted arc sampler, including
+     * Chapter 2 wind curvature for high-arc Mortars while keeping Direct Cannons flat.
      */
     private fun computeArcSamples(
         fromX: Float,
@@ -1215,6 +1425,7 @@ class BastionWorldRenderer(
         toX: Float,
         toY: Float,
         highArc: Boolean,
+        windForce: Float,
         outX: FloatArray,
         outY: FloatArray,
         count: Int,
@@ -1225,9 +1436,31 @@ class BastionWorldRenderer(
         val absDx = abs(dx).coerceAtLeast(1f)
         val spanRatio = (absDx / Tuning.REFERENCE_VALLEY_SPAN).coerceIn(0.4f, 1.8f)
 
+        val clampedWind = if (windForce.isFinite()) {
+            windForce.coerceIn(-Tuning.MAX_WIND_FORCE, Tuning.MAX_WIND_FORCE)
+        } else {
+            0f
+        }
+        val windAccelX = if (highArc && clampedWind != 0f) {
+            clampedWind * Tuning.WIND_MORTAR_ACCEL_SCALE
+        } else {
+            0f
+        }
+
         var flightTime = if (highArc) {
-            (Tuning.MORTAR_FLIGHT_SECONDS * spanRatio.toDouble().pow(0.35).toFloat())
+            val baseT = (Tuning.MORTAR_FLIGHT_SECONDS * spanRatio.toDouble().pow(0.35).toFloat())
                 .coerceIn(Tuning.MORTAR_MIN_FLIGHT_SECONDS, Tuning.MORTAR_MAX_FLIGHT_SECONDS)
+            if (clampedWind != 0f) {
+                val dirSign = if (dx >= 0f) 1f else -1f
+                val tailwind = clampedWind * dirSign
+                val windTimeScale = 1f - tailwind * Tuning.WIND_MORTAR_FLIGHT_TIME_SCALE
+                (baseT * windTimeScale).coerceIn(
+                    Tuning.MORTAR_MIN_FLIGHT_SECONDS * 0.85f,
+                    Tuning.MORTAR_MAX_FLIGHT_SECONDS * 1.15f,
+                )
+            } else {
+                baseT
+            }
         } else {
             (Tuning.CANNON_FLIGHT_SECONDS * spanRatio.toDouble().pow(0.65).toFloat())
                 .coerceIn(Tuning.CANNON_MIN_FLIGHT_SECONDS, Tuning.CANNON_MAX_FLIGHT_SECONDS)
@@ -1244,12 +1477,16 @@ class BastionWorldRenderer(
                 vy = dy / flightTime + 0.5f * g * flightTime
             }
         }
-        val vx = dx / flightTime
+        val vx = if (windAccelX != 0f) {
+            (dx - 0.5f * windAccelX * flightTime * flightTime) / flightTime
+        } else {
+            dx / flightTime
+        }
         val fracShift = animOffset - animOffset.toInt().toFloat()
         for (i in 0 until count) {
             val u = ((i.toFloat() + fracShift) / count.toFloat()).coerceIn(0f, 1f)
             val t = flightTime * u
-            outX[i] = fromX + vx * t
+            outX[i] = fromX + vx * t + 0.5f * windAccelX * t * t
             outY[i] = fromY + vy * t - 0.5f * g * t * t
         }
     }
@@ -1435,5 +1672,7 @@ class BastionWorldRenderer(
         private const val MAX_REPAIR_FX = 16
         private const val ARC_DOT_COUNT = 16
         private const val MAX_MORTAR_APEX_Y = 472f
+        private const val WIND_STREAK_COUNT = 16
+        private const val EMBER_COUNT = 18
     }
 }

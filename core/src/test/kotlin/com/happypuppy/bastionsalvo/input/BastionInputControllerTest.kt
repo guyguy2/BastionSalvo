@@ -2,8 +2,10 @@ package com.happypuppy.bastionsalvo.input
 
 import com.happypuppy.bastionsalvo.sim.BastionEngine
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.MatchMode
 import com.happypuppy.bastionsalvo.sim.ModuleType
 import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimSpeed
@@ -246,5 +248,123 @@ class BastionInputControllerTest {
         controller.onTouchDown(0, tray.salvoBtn.centerX, tray.salvoBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
         controller.onTouchDown(0, tray.salvoBtn.centerX, tray.salvoBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
         assertEquals(1, engine.state.playerFort.salvoSyncUses)
+    }
+
+    @Test
+    fun titlePlayOpensStageMapAndSkirmishOpensRivalSelect() {
+        val engine = BastionEngine(seed = 11L).apply { setPhase(GamePhase.TITLE) }
+        val controller = BastionInputController()
+        val save = BastionSaveData(campaignUnlockedLevelIndex = 2)
+        val splash = dismissedSplash()
+        val title = BastionUiLayout.title(960f, 540f)
+
+        val playActions = controller.onTouchDown(0, title.playBtn.centerX, title.playBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue("Primary PLAY must open Stage Map", playActions.contains(BastionUiAction.OpenStageMap))
+        assertEquals("1-3", controller.uiState.selectedLevelCode)
+        assertEquals(ChapterTheme.SUNLIT_MEADOW, controller.uiState.selectedChapter)
+
+        val skirmishActions = controller.onTouchDown(0, title.skirmishBtn.centerX, title.skirmishBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue("SKIRMISH must open Rival Select", skirmishActions.contains(BastionUiAction.OpenRivalSelect))
+    }
+
+    @Test
+    fun stageMapSupportsChapterTabsLockingLaunchAndBackNavigation() {
+        val engine = BastionEngine(seed = 12L).apply { setPhase(GamePhase.STAGE_MAP) }
+        val controller = BastionInputController()
+        // Unlock through 1-3 (index 2); Ch 2 (index 6+) and 1-4..1-6 remain locked.
+        val save = BastionSaveData(campaignUnlockedLevelIndex = 2)
+        val splash = dismissedSplash()
+        val map = BastionUiLayout.stageMap(960f, 540f)
+
+        // Tap Chapter 2 tab -> switches preview chapter & selects locked 2-1
+        controller.onTouchDown(0, map.chapterTabs[1].centerX, map.chapterTabs[1].centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals(ChapterTheme.WINDY_RIDGE, controller.uiState.selectedChapter)
+        assertEquals("2-1", controller.uiState.selectedLevelCode)
+
+        // Tapping PLAY on locked 2-1 must NOT start campaign match
+        val lockedPlayActions = controller.onTouchDown(0, map.playBtn.centerX, map.playBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertFalse(lockedPlayActions.any { it is BastionUiAction.StartCampaignLevel })
+
+        // Switch back to Ch 1 -> picks highest unlocked in Ch 1 ("1-3"), then tap tile 0 ("1-1") and PLAY
+        controller.onTouchDown(0, map.chapterTabs[0].centerX, map.chapterTabs[0].centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals("1-3", controller.uiState.selectedLevelCode)
+
+        controller.onTouchDown(0, map.stageTiles[0].centerX, map.stageTiles[0].centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals("1-1", controller.uiState.selectedLevelCode)
+
+        val launchActions = controller.onTouchDown(0, map.playBtn.centerX, map.playBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue(launchActions.contains(BastionUiAction.StartCampaignLevel("1-1")))
+
+        // Hardware Back from STAGE_MAP returns to TITLE
+        controller.onBackPressed(engine, splash)
+        assertEquals(GamePhase.TITLE, engine.state.phase)
+    }
+
+    @Test
+    fun campaignMatchOverRoutesToNextStageAndStageMap() {
+        val engine = BastionEngine(seed = 13L).apply {
+            startCampaignLevel("1-1", seed = 13L)
+            state.winner = Side.PLAYER
+            state.phase = GamePhase.VICTORY
+        }
+        val controller = BastionInputController()
+        val save = BastionSaveData(campaignUnlockedLevelIndex = 1)
+        val splash = dismissedSplash()
+        val mo = BastionUiLayout.matchOver(960f, 540f)
+
+        val nextActions = controller.onTouchDown(0, mo.nextRival.centerX, mo.nextRival.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue(nextActions.contains(BastionUiAction.StartCampaignLevel("1-2")))
+        assertEquals("1-2", controller.uiState.selectedLevelCode)
+
+        val mapActions = controller.onTouchDown(0, mo.mainMenu.centerX, mo.mainMenu.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertTrue(mapActions.contains(BastionUiAction.OpenStageMap))
+
+        assertEquals(MatchMode.CAMPAIGN, engine.state.matchMode)
+        val backActions = controller.onBackPressed(engine, splash)
+        assertTrue(backActions.contains(BastionUiAction.OpenStageMap))
+        assertEquals(GamePhase.STAGE_MAP, engine.state.phase)
+    }
+
+    @Test
+    fun stageOneOneProgressiveInputAllowsMortarAndHidesUpgradePopoverButton() {
+        val engine = BastionEngine(seed = 14L).apply {
+            startCampaignLevel("1-1", seed = 14L)
+            state.playerFort.munitions = 120f
+            state.playerFort.power = 60f
+        }
+        val controller = BastionInputController()
+        val save = BastionSaveData()
+        val splash = dismissedSplash()
+        val gatedTray = BastionUiLayout.progressiveBottomTray(
+            worldW = 960f,
+            unlockedModules = engine.state.playerUnlockedModules,
+            salvoUnlocked = engine.state.salvoSyncUnlocked,
+            patchUnlocked = engine.state.emergencyPatchUnlocked,
+        )
+        assertEquals(listOf(ModuleType.LIGHT_MORTAR), gatedTray.visibleModules)
+
+        // Tap empty slot 1 -> tap sole visible Mortar pill builds Light Mortar
+        val slot1 = engine.state.playerFort.slots[1].placement
+        controller.onTouchDown(0, slot1.centerX, slot1.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        val mortarBtn = gatedTray.moduleRects[0]
+        controller.onTouchDown(0, mortarBtn.centerX, mortarBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals(ModuleType.LIGHT_MORTAR, engine.state.playerFort.slots[1].moduleType)
+
+        // Occupied starter mortar popover has no upgradeBtn on 1-1
+        val starterMortar = engine.state.playerFort.slots[Tuning.STARTER_MORTAR_SLOT]
+        val gatedPop = BastionUiLayout.slotActionPopover(
+            anchorSlotCenterX = starterMortar.placement.centerX,
+            anchorSlotTopY = starterMortar.placement.y + starterMortar.placement.height,
+            isWeapon = true,
+            worldW = 960f,
+            worldH = 540f,
+            tier2Unlocked = engine.state.tier2UpgradesUnlocked,
+        )
+        assertEquals(null, gatedPop.upgradeBtn)
+
+        // Tapping right of the gated tray where Salvo Sync would normally live does nothing
+        val fullTray = BastionUiLayout.bottomTray(960f)
+        controller.onTouchDown(0, fullTray.salvoBtn.centerX, fullTray.salvoBtn.centerY, 960f, 540f, 0f, 0f, 0f, 0f, engine, save, splash)
+        assertEquals(0, engine.state.playerFort.salvoSyncUses)
     }
 }

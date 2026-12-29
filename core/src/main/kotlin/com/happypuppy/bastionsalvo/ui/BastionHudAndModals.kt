@@ -9,16 +9,22 @@ import com.happypuppy.bastionsalvo.PlatformBridge
 import com.happypuppy.bastionsalvo.render.BastionSprites
 import com.happypuppy.bastionsalvo.sim.BastionMatchState
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
+import com.happypuppy.bastionsalvo.sim.CampaignCatalog
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderCatalog
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.FortSlot
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.MatchMode
 import com.happypuppy.bastionsalvo.sim.ModuleType
 import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimSpeed
 import com.happypuppy.bastionsalvo.sim.SlotState
+import com.happypuppy.bastionsalvo.sim.Tuning
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 enum class ActiveOverlay {
     NONE,
@@ -36,6 +42,8 @@ enum class ActiveOverlay {
 class BastionUiState {
     var overlay: ActiveOverlay = ActiveOverlay.NONE
     var selectedCommander: CommanderId = CommanderId.CADET
+    var selectedChapter: ChapterTheme = ChapterTheme.SUNLIT_MEADOW
+    var selectedLevelCode: String = "1-1"
     var selectedPlayerSlot: Int = -1
     var pendingBuildModule: ModuleType? = null
     var targetingFromSlot: Int = -1
@@ -43,6 +51,13 @@ class BastionUiState {
     var scrapConfirmSlot: Int = -1
     var toastMessage: String = ""
     var toastTimer: Float = 0f
+
+    fun syncCampaignSelection(save: BastionSaveData) {
+        val nextIdx = save.campaignUnlockedLevelIndex.coerceIn(0, Tuning.CAMPAIGN_TOTAL_LEVELS - 1)
+        val nextLevel = CampaignCatalog.levelByIndex(nextIdx)
+        selectedChapter = nextLevel.chapter
+        selectedLevelCode = nextLevel.code
+    }
 
     fun showToast(message: String, durationSeconds: Float = 1.9f) {
         toastMessage = message
@@ -79,7 +94,7 @@ class BastionHudAndModals(
     private val colSalvoBg = Color(0.24f, 0.16f, 0.44f, 1f)
     private val colPatchBg = Color(0.11f, 0.42f, 0.32f, 1f)
     private val colCooldownMask = Color(0.05f, 0.08f, 0.15f, 0.72f)
-    private val colDisabledBg = Color(0.20f, 0.25f, 0.35f, 1f)
+    private val colDisabledBg = Color(0.10f, 0.13f, 0.20f, 1f)
     private val colBandage = Color(0.95f, 0.86f, 0.65f, 1f)
     private val colHealGreen = Color(0.24f, 0.88f, 0.48f, 1f)
     private val colOverdriveBorder = Color(0.98f, 0.62f, 0.14f, 1f)
@@ -94,6 +109,10 @@ class BastionHudAndModals(
     private val colCrestFlak = Color(0.18f, 0.47f, 0.62f, 1f)
     private val colCrestEco = Color(0.56f, 0.38f, 0.16f, 1f)
     private val colCrestMarshal = Color(0.46f, 0.18f, 0.34f, 1f)
+    private val colChapterMeadow = Color(0.31f, 0.56f, 0.35f, 1f)
+    private val colChapterRidge = Color(0.23f, 0.51f, 0.65f, 1f)
+    private val colChapterFoundry = Color(0.78f, 0.42f, 0.17f, 1f)
+    private val colWindPillBg = Color(0.10f, 0.22f, 0.34f, 0.96f)
 
     // Cached formatted numeric & modal strings to avoid per-frame allocations in steady states.
     private var lastMunitionsInt = -1
@@ -102,6 +121,8 @@ class BastionHudAndModals(
     private var powerText = "0"
     private var lastTimerSec = -1
     private var timerText = "00:00"
+    private var lastWindPercent = -999
+    private var windPercentText = ""
     private var lastSalvoCdInt = -1
     private var salvoCdText = ""
     private var lastPatchCdInt = -1
@@ -111,11 +132,20 @@ class BastionHudAndModals(
     private var lastTitleStars = -1
     private var titleStatsText = ""
 
+    private var lastStageMapStars = -1
+    private var stageMapStarsText = "0 / 54"
+    private val lastChapterStars = IntArray(ChapterTheme.entries.size) { -1 }
+    private val chapterStarsTexts = Array(ChapterTheme.entries.size) { "0/18" }
+    private val lastStageBestSec = IntArray(Tuning.CAMPAIGN_TOTAL_LEVELS) { -2 }
+    private val stageSubTexts = Array(Tuning.CAMPAIGN_TOTAL_LEVELS) { "" }
+
     private var lastPauseCommander: CommanderId? = null
+    private var lastPauseLevelCode: String? = null
     private var lastPauseTimerSec = -1
     private var pauseSubtitleText = ""
 
     private var lastMatchOverCommander: CommanderId? = null
+    private var lastMatchOverLevelCode: String? = null
     private var lastMatchOverVictory = false
     private var lastMatchOverBest = -2
     private var lastMatchOverElapsed = -1
@@ -143,8 +173,8 @@ class BastionHudAndModals(
     private var layoutSLeft = -1f
     private var layoutSRight = -1f
     private var cachedTopHud: BastionUiLayout.TopHudGeometry? = null
-    private var cachedBottomTray: BastionUiLayout.BottomTrayGeometry? = null
     private var cachedTitle: BastionUiLayout.TitleGeometry? = null
+    private var cachedStageMap: BastionUiLayout.StageMapGeometry? = null
     private var cachedRivalSelect: BastionUiLayout.RivalSelectGeometry? = null
     private var cachedPause: BastionUiLayout.PauseGeometry? = null
     private var cachedMatchOver: BastionUiLayout.MatchOverGeometry? = null
@@ -153,10 +183,16 @@ class BastionHudAndModals(
     private var cachedHelp: BastionUiLayout.HelpGeometry? = null
     private var cachedConfirm: BastionUiLayout.ConfirmGeometry? = null
 
+    private var cachedTray: BastionUiLayout.ProgressiveBottomTrayGeometry? = null
+    private var trayModMask: Int = -1
+    private var traySalvoFlag: Boolean = false
+    private var trayPatchFlag: Boolean = false
+
     private var cachedPopover: BastionUiLayout.SlotPopoverGeometry? = null
     private var popAnchorX = Float.NaN
     private var popAnchorY = Float.NaN
     private var popIsWeapon = false
+    private var popTier2Unlocked = true
 
     private val versionLabel = "v${bridge.appVersionName} (${bridge.appVersionCode})"
 
@@ -181,8 +217,9 @@ class BastionHudAndModals(
         layoutSLeft = safeLeft
         layoutSRight = safeRight
         cachedTopHud = null
-        cachedBottomTray = null
+        cachedTray = null
         cachedTitle = null
+        cachedStageMap = null
         cachedRivalSelect = null
         cachedPause = null
         cachedMatchOver = null
@@ -196,11 +233,44 @@ class BastionHudAndModals(
     private fun topHudGeometry(w: Float, h: Float, sTop: Float, sLeft: Float, sRight: Float): BastionUiLayout.TopHudGeometry =
         cachedTopHud ?: BastionUiLayout.topHud(w, h, sTop, sLeft, sRight).also { cachedTopHud = it }
 
-    private fun bottomTrayGeometry(w: Float, sBot: Float, sLeft: Float, sRight: Float): BastionUiLayout.BottomTrayGeometry =
-        cachedBottomTray ?: BastionUiLayout.bottomTray(w, sBot, sLeft, sRight).also { cachedBottomTray = it }
+    private fun progressiveTrayGeometry(
+        w: Float,
+        sBot: Float,
+        sLeft: Float,
+        sRight: Float,
+        state: BastionMatchState,
+    ): BastionUiLayout.ProgressiveBottomTrayGeometry {
+        var mask = 0
+        for (i in BastionUiLayout.MODULE_ORDER.indices) {
+            if (BastionUiLayout.MODULE_ORDER[i] in state.playerUnlockedModules) {
+                mask = mask or (1 shl i)
+            }
+        }
+        val salvo = state.salvoSyncUnlocked
+        val patch = state.emergencyPatchUnlocked
+        val cur = cachedTray
+        if (cur != null && mask == trayModMask && salvo == traySalvoFlag && patch == trayPatchFlag) {
+            return cur
+        }
+        trayModMask = mask
+        traySalvoFlag = salvo
+        trayPatchFlag = patch
+        return BastionUiLayout.progressiveBottomTray(
+            worldW = w,
+            safeBottom = sBot,
+            safeLeft = sLeft,
+            safeRight = sRight,
+            unlockedModules = state.playerUnlockedModules,
+            salvoUnlocked = salvo,
+            patchUnlocked = patch,
+        ).also { cachedTray = it }
+    }
 
     private fun titleGeometry(w: Float, h: Float, sTop: Float, sBot: Float, sLeft: Float, sRight: Float): BastionUiLayout.TitleGeometry =
         cachedTitle ?: BastionUiLayout.title(w, h, sTop, sBot, sLeft, sRight).also { cachedTitle = it }
+
+    private fun stageMapGeometry(w: Float, h: Float, sTop: Float, sBot: Float, sLeft: Float, sRight: Float): BastionUiLayout.StageMapGeometry =
+        cachedStageMap ?: BastionUiLayout.stageMap(w, h, sTop, sBot, sLeft, sRight).also { cachedStageMap = it }
 
     private fun rivalSelectGeometry(w: Float, h: Float, sTop: Float, sBot: Float, sLeft: Float, sRight: Float): BastionUiLayout.RivalSelectGeometry =
         cachedRivalSelect ?: BastionUiLayout.rivalSelect(w, h, sTop, sBot, sLeft, sRight).also { cachedRivalSelect = it }
@@ -227,6 +297,7 @@ class BastionHudAndModals(
         anchorX: Float,
         anchorY: Float,
         isWeapon: Boolean,
+        tier2Unlocked: Boolean,
         w: Float,
         h: Float,
         sTop: Float,
@@ -235,13 +306,18 @@ class BastionHudAndModals(
         sRight: Float,
     ): BastionUiLayout.SlotPopoverGeometry {
         val cur = cachedPopover
-        if (cur != null && anchorX == popAnchorX && anchorY == popAnchorY && isWeapon == popIsWeapon) {
+        if (cur != null && anchorX == popAnchorX && anchorY == popAnchorY &&
+            isWeapon == popIsWeapon && tier2Unlocked == popTier2Unlocked
+        ) {
             return cur
         }
         popAnchorX = anchorX
         popAnchorY = anchorY
         popIsWeapon = isWeapon
-        return BastionUiLayout.slotActionPopover(anchorX, anchorY, isWeapon, w, h, sTop, sBot, sLeft, sRight).also {
+        popTier2Unlocked = tier2Unlocked
+        return BastionUiLayout.slotActionPopover(
+            anchorX, anchorY, isWeapon, w, h, sTop, sBot, sLeft, sRight, tier2Unlocked = tier2Unlocked,
+        ).also {
             cachedPopover = it
         }
     }
@@ -283,7 +359,7 @@ class BastionHudAndModals(
                     batch, shapes, font, state, save, uiState,
                 )
             }
-            GamePhase.TITLE, GamePhase.RIVAL_SELECT -> Unit
+            GamePhase.TITLE, GamePhase.STAGE_MAP, GamePhase.RIVAL_SELECT -> Unit
         }
 
         // Phase overlays
@@ -293,6 +369,14 @@ class BastionHudAndModals(
                     renderTitleOverlay(
                         fullW, fullH, safeTop, safeBottom, safeLeft, safeRight,
                         batch, shapes, font, save,
+                    )
+                }
+            }
+            GamePhase.STAGE_MAP -> {
+                if (uiState.overlay == ActiveOverlay.NONE) {
+                    renderStageMapModal(
+                        leftX, bottomY, fullW, fullH, safeTop, safeBottom, safeLeft, safeRight,
+                        batch, shapes, font, save, uiState,
                     )
                 }
             }
@@ -387,9 +471,10 @@ class BastionHudAndModals(
         uiState: BastionUiState,
     ) {
         val top = topHudGeometry(worldW, worldH, safeTop, safeLeft, safeRight)
-        val tray = bottomTrayGeometry(worldW, safeBottom, safeLeft, safeRight)
+        val tray = progressiveTrayGeometry(worldW, safeBottom, safeLeft, safeRight, state)
         val fort = state.playerFort
         val isMuted = !save.settings.sfxEnabled && !save.settings.musicEnabled
+        val showWindPill = abs(state.windForce) >= 0.05f && top.windPill.w >= 72f
 
         updateCachedHudStrings(state)
 
@@ -430,6 +515,18 @@ class BastionHudAndModals(
             shapes, top.timerPill.x, top.timerPill.y, top.timerPill.w, top.timerPill.h,
             12f, BastionUiPalette.HUD_BG_SOLID, timerBorder, 2.4f,
         )
+
+        // Compact non-interactive Wind direction & strength pill (Chapter 2 Windy Ridge)
+        if (showWindPill) {
+            BastionUiPrimitives.drawBorderedRect(
+                shapes, top.windPill.x, top.windPill.y, top.windPill.w, top.windPill.h,
+                11f, colWindPillBg, BastionUiPalette.ACCENT_PRIMARY, 1.8f,
+            )
+            BastionIcons.drawWindChevrons(
+                shapes, top.windPill.x + 28f, top.windPill.centerY,
+                state.windForce, BastionUiPalette.ACCENT_PRIMARY, 0.90f,
+            )
+        }
 
         // Right Tier-1 Icon Buttons: Speed, Pause, Mute, Help, Settings
         val speedFill = when (state.simSpeed) {
@@ -485,13 +582,15 @@ class BastionHudAndModals(
         shapes.color = BastionUiPalette.INK
         shapes.rect(leftX, tray.trayY + tray.trayH + 1f, worldW, 2f)
 
-        // Vertical brass divider separating modules from tactical abilities
-        shapes.color = BastionUiPalette.BORDER_BRASS
-        shapes.rect(tray.dividerX - 1f, tray.trayY + 12f, 2f, tray.trayH - 24f)
+        // Vertical brass divider separating modules from tactical abilities (only when both visible)
+        tray.dividerX?.let { divX ->
+            shapes.color = BastionUiPalette.BORDER_BRASS
+            shapes.rect(divX - 1f, tray.trayY + 12f, 2f, tray.trayH - 24f)
+        }
 
-        // 6 Module Pill backgrounds (show both Munitions and Power cost icons when powerCost > 0)
-        for (i in BastionUiLayout.MODULE_ORDER.indices) {
-            val type = BastionUiLayout.MODULE_ORDER[i]
+        // Unlocked Module Pill backgrounds (Ch 1 progressive gating hides unavailable pills)
+        for (i in tray.visibleModules.indices) {
+            val type = tray.visibleModules[i]
             val rect = tray.moduleRects[i]
             val affordable = fort.munitions >= type.munitionsCost && fort.power >= type.powerCost
             val isPending = uiState.pendingBuildModule == type
@@ -524,61 +623,69 @@ class BastionHudAndModals(
             }
         }
 
-        // Salvo Sync circular-emblem command button
+        // Salvo Sync circular-emblem command button (unlocked on 1-6+ / Skirmish)
         val salvoReady = fort.salvoSyncCooldown <= 0f && fort.readyWeaponCount() > 0
-        val salvoBorder = if (salvoReady) BastionUiPalette.BORDER_BRASS else BastionUiPalette.BORDER_SUBTLE
-        BastionUiPrimitives.drawBorderedRect(
-            shapes, tray.salvoBtn.x, tray.salvoBtn.y, tray.salvoBtn.w, tray.salvoBtn.h,
-            14f, BastionUiPalette.PILL_CREAM, salvoBorder, if (salvoReady) 2.5f else 1.8f,
-        )
-        val salvoDiscX = tray.salvoBtn.centerX
-        val salvoDiscY = tray.salvoBtn.y + 46f
-        shapes.color = BastionUiPalette.INK
-        shapes.circle(salvoDiscX, salvoDiscY, 22f, 20)
-        shapes.color = if (salvoReady) colSalvoBg else colDisabledBg
-        shapes.circle(salvoDiscX, salvoDiscY, 19.5f, 20)
-        BastionIcons.drawSalvoBurst(
-            shapes, salvoDiscX, salvoDiscY,
-            if (salvoReady) BastionUiPalette.BORDER_BRASS else BastionUiPalette.TEXT_MUTED,
-            if (salvoReady) BastionUiPalette.ACCENT_AMBER else BastionUiPalette.TEXT_MUTED,
-            0.88f,
-        )
-        if (fort.salvoSyncCooldown > 0f) {
-            shapes.color = colCooldownMask
+        var salvoDiscX = 0f
+        var salvoDiscY = 0f
+        tray.salvoBtn?.let { sBtn ->
+            val salvoBorder = if (salvoReady) BastionUiPalette.BORDER_BRASS else BastionUiPalette.BORDER_SUBTLE
+            BastionUiPrimitives.drawBorderedRect(
+                shapes, sBtn.x, sBtn.y, sBtn.w, sBtn.h,
+                14f, BastionUiPalette.PILL_CREAM, salvoBorder, if (salvoReady) 2.5f else 1.8f,
+            )
+            salvoDiscX = sBtn.centerX
+            salvoDiscY = sBtn.y + 46f
+            shapes.color = BastionUiPalette.INK
+            shapes.circle(salvoDiscX, salvoDiscY, 22f, 20)
+            shapes.color = if (salvoReady) colSalvoBg else colDisabledBg
             shapes.circle(salvoDiscX, salvoDiscY, 19.5f, 20)
+            BastionIcons.drawSalvoBurst(
+                shapes, salvoDiscX, salvoDiscY,
+                if (salvoReady) BastionUiPalette.BORDER_BRASS else BastionUiPalette.TEXT_MUTED,
+                if (salvoReady) BastionUiPalette.ACCENT_AMBER else BastionUiPalette.TEXT_MUTED,
+                0.88f,
+            )
+            if (fort.salvoSyncCooldown > 0f) {
+                shapes.color = colCooldownMask
+                shapes.circle(salvoDiscX, salvoDiscY, 19.5f, 20)
+            }
         }
 
-        // Emergency Patch circular-emblem command button
+        // Emergency Patch circular-emblem command button (unlocked on 1-5+ / Skirmish)
         val patchReady = fort.emergencyPatchCooldown <= 0f
-        val patchBorder = if (patchReady) BastionUiPalette.ACCENT_SUCCESS else BastionUiPalette.BORDER_SUBTLE
-        BastionUiPrimitives.drawBorderedRect(
-            shapes, tray.patchBtn.x, tray.patchBtn.y, tray.patchBtn.w, tray.patchBtn.h,
-            14f, BastionUiPalette.PILL_CREAM, patchBorder, if (patchReady) 2.5f else 1.8f,
-        )
-        val patchDiscX = tray.patchBtn.centerX
-        val patchDiscY = tray.patchBtn.y + 46f
-        shapes.color = BastionUiPalette.INK
-        shapes.circle(patchDiscX, patchDiscY, 22f, 20)
-        shapes.color = if (patchReady) colPatchBg else colDisabledBg
-        shapes.circle(patchDiscX, patchDiscY, 19.5f, 20)
-        BastionIcons.drawBandagePatch(
-            shapes, patchDiscX, patchDiscY,
-            if (patchReady) colBandage else BastionUiPalette.TEXT_MUTED,
-            if (patchReady) colHealGreen else BastionUiPalette.BORDER_SUBTLE,
-            BastionUiPalette.INK,
-            0.88f,
-        )
-        if (fort.emergencyPatchCooldown > 0f) {
-            shapes.color = colCooldownMask
+        var patchDiscX = 0f
+        var patchDiscY = 0f
+        tray.patchBtn?.let { pBtn ->
+            val patchBorder = if (patchReady) BastionUiPalette.ACCENT_SUCCESS else BastionUiPalette.BORDER_SUBTLE
+            BastionUiPrimitives.drawBorderedRect(
+                shapes, pBtn.x, pBtn.y, pBtn.w, pBtn.h,
+                14f, BastionUiPalette.PILL_CREAM, patchBorder, if (patchReady) 2.5f else 1.8f,
+            )
+            patchDiscX = pBtn.centerX
+            patchDiscY = pBtn.y + 46f
+            shapes.color = BastionUiPalette.INK
+            shapes.circle(patchDiscX, patchDiscY, 22f, 20)
+            shapes.color = if (patchReady) colPatchBg else colDisabledBg
             shapes.circle(patchDiscX, patchDiscY, 19.5f, 20)
+            BastionIcons.drawBandagePatch(
+                shapes, patchDiscX, patchDiscY,
+                if (patchReady) colBandage else BastionUiPalette.TEXT_MUTED,
+                if (patchReady) colHealGreen else BastionUiPalette.BORDER_SUBTLE,
+                BastionUiPalette.INK,
+                0.88f,
+            )
+            if (fort.emergencyPatchCooldown > 0f) {
+                shapes.color = colCooldownMask
+                shapes.circle(patchDiscX, patchDiscY, 19.5f, 20)
+            }
         }
 
         shapes.end()
 
         // --- 2. Sprite Pass for Bottom Tray Module Icons ---
         batch.begin()
-        for (i in BastionUiLayout.MODULE_ORDER.indices) {
-            val type = BastionUiLayout.MODULE_ORDER[i]
+        for (i in tray.visibleModules.indices) {
+            val type = tray.visibleModules[i]
             val rect = tray.moduleRects[i]
             val tex = sprites.moduleTexture(type)
             val affordable = fort.munitions >= type.munitionsCost && fort.power >= type.powerCost
@@ -607,6 +714,13 @@ class BastionHudAndModals(
             batch, font, layout, powerText,
             top.powerPill.x + 42f, top.powerPill.centerY, resScale, BastionUiPalette.TEXT_PRIMARY,
         )
+        if (showWindPill) {
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, windPercentText,
+                top.windPill.x + 52f, top.windPill.centerY,
+                BastionTypography.ROW_LABEL * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+            )
+        }
         BastionUiPrimitives.drawCenteredText(
             batch, font, layout, timerText,
             top.timerPill.centerX, top.timerPill.centerY,
@@ -636,8 +750,8 @@ class BastionHudAndModals(
         val titleScale = BastionTypography.CARD_TITLE * fontScaleFactor
         val costScale = BastionTypography.CARD_COST * fontScaleFactor
         val compactCostScale = BastionTypography.BADGE * fontScaleFactor
-        for (i in BastionUiLayout.MODULE_ORDER.indices) {
-            val type = BastionUiLayout.MODULE_ORDER[i]
+        for (i in tray.visibleModules.indices) {
+            val type = tray.visibleModules[i]
             val rect = tray.moduleRects[i]
             val shortName = compactTrayLabel(type)
             BastionUiPrimitives.drawCenteredText(
@@ -662,30 +776,34 @@ class BastionHudAndModals(
             }
         }
 
-        BastionUiPrimitives.drawCenteredText(
-            batch, font, layout, "Salvo Sync",
-            tray.salvoBtn.centerX, tray.salvoBtn.y + 13f,
-            BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_ON_LIGHT,
-        )
-        if (fort.salvoSyncCooldown > 0f) {
+        tray.salvoBtn?.let { sBtn ->
             BastionUiPrimitives.drawCenteredText(
-                batch, font, layout, salvoCdText,
-                salvoDiscX, salvoDiscY,
-                BastionTypography.HUD_RESOURCE * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+                batch, font, layout, "Salvo Sync",
+                sBtn.centerX, sBtn.y + 13f,
+                BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_ON_LIGHT,
             )
+            if (fort.salvoSyncCooldown > 0f) {
+                BastionUiPrimitives.drawCenteredText(
+                    batch, font, layout, salvoCdText,
+                    salvoDiscX, salvoDiscY,
+                    BastionTypography.HUD_RESOURCE * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+                )
+            }
         }
 
-        BastionUiPrimitives.drawCenteredText(
-            batch, font, layout, "Patch",
-            tray.patchBtn.centerX, tray.patchBtn.y + 13f,
-            BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_ON_LIGHT,
-        )
-        if (fort.emergencyPatchCooldown > 0f) {
+        tray.patchBtn?.let { pBtn ->
             BastionUiPrimitives.drawCenteredText(
-                batch, font, layout, patchCdText,
-                patchDiscX, patchDiscY,
-                BastionTypography.HUD_RESOURCE * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+                batch, font, layout, "Patch",
+                pBtn.centerX, pBtn.y + 13f,
+                BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_ON_LIGHT,
             )
+            if (fort.emergencyPatchCooldown > 0f) {
+                BastionUiPrimitives.drawCenteredText(
+                    batch, font, layout, patchCdText,
+                    patchDiscX, patchDiscY,
+                    BastionTypography.HUD_RESOURCE * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+                )
+            }
         }
 
         batch.end()
@@ -724,6 +842,7 @@ class BastionHudAndModals(
             anchorX = slot.placement.centerX,
             anchorY = slot.placement.y + slot.placement.height,
             isWeapon = type.isWeapon,
+            tier2Unlocked = state.tier2UpgradesUnlocked,
             w = worldW,
             h = worldH,
             sTop = safeTop,
@@ -732,7 +851,7 @@ class BastionHudAndModals(
             sRight = safeRight,
         )
         val fort = state.playerFort
-        val canUpgrade = slot.isReady && slot.tier < 2 && !slot.upgrading &&
+        val canUpgrade = state.tier2UpgradesUnlocked && slot.isReady && slot.tier < 2 && !slot.upgrading &&
             fort.munitions >= type.upgradeMunitionsCost() && fort.power >= type.upgradePowerCost()
         val isRepairPriority = fort.repairPrioritySlot == slot.index
 
@@ -746,17 +865,19 @@ class BastionHudAndModals(
         BastionUiPrimitives.drawButton(shapes, pop.closeX, BastionUiPalette.HUD_ELEVATED, BastionUiPalette.BORDER_SUBTLE, 8f, 1.5f)
         BastionIcons.drawCloseX(shapes, pop.closeX.centerX, pop.closeX.centerY, BastionUiPalette.TEXT_PRIMARY, 0.78f)
 
-        // Upgrade button
-        val upgFill = when {
-            slot.tier >= 2 -> colDisabledBg
-            canUpgrade -> BastionUiPalette.ACTION_PRIMARY_BG
-            else -> BastionUiPalette.HUD_ELEVATED
+        // Upgrade button (hidden on Ch 1 stages 1-1..1-5)
+        pop.upgradeBtn?.let { uRect ->
+            val upgFill = when {
+                slot.tier >= 2 -> colDisabledBg
+                canUpgrade -> BastionUiPalette.ACTION_PRIMARY_BG
+                else -> BastionUiPalette.HUD_ELEVATED
+            }
+            BastionUiPrimitives.drawButton(shapes, uRect, upgFill, BastionUiPalette.BORDER_SUBTLE, 8f, 1.6f)
+            BastionIcons.drawCrown(
+                shapes, uRect.centerX, uRect.y + 34f,
+                if (canUpgrade) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY, 0.85f,
+            )
         }
-        BastionUiPrimitives.drawButton(shapes, pop.upgradeBtn, upgFill, BastionUiPalette.BORDER_SUBTLE, 8f, 1.6f)
-        BastionIcons.drawCrown(
-            shapes, pop.upgradeBtn.centerX, pop.upgradeBtn.y + 34f,
-            if (canUpgrade) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY, 0.85f,
-        )
 
         // Repair Priority button
         val repFill = if (isRepairPriority) BastionUiPalette.ACTION_SUCCESS_BG else BastionUiPalette.HUD_ELEVATED
@@ -783,16 +904,18 @@ class BastionHudAndModals(
             BastionTypography.ROW_LABEL * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
         )
         val labelScale = BastionTypography.BADGE * fontScaleFactor
-        val upgLabel = when {
-            slot.tier >= 2 -> "MAX"
-            slot.upgrading -> "UPG.."
-            else -> MODULE_UPGRADE_COST_LABELS[ord]
+        pop.upgradeBtn?.let { uRect ->
+            val upgLabel = when {
+                slot.tier >= 2 -> "MAX"
+                slot.upgrading -> "UPG.."
+                else -> MODULE_UPGRADE_COST_LABELS[ord]
+            }
+            BastionUiPrimitives.drawCenteredText(
+                batch, font, layout, upgLabel,
+                uRect.centerX, uRect.y + 13f, labelScale,
+                if (canUpgrade) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY,
+            )
         }
-        BastionUiPrimitives.drawCenteredText(
-            batch, font, layout, upgLabel,
-            pop.upgradeBtn.centerX, pop.upgradeBtn.y + 13f, labelScale,
-            if (canUpgrade) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY,
-        )
         BastionUiPrimitives.drawCenteredText(
             batch, font, layout, if (isRepairPriority) "PRIO ON" else "REPAIR",
             pop.repairPriorityBtn.centerX, pop.repairPriorityBtn.y + 13f, labelScale, BastionUiPalette.TEXT_PRIMARY,
@@ -824,7 +947,6 @@ class BastionHudAndModals(
     ) {
         val g = titleGeometry(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
         val isMuted = !save.settings.sfxEnabled && !save.settings.musicEnabled
-        val unlockedIdx = save.unlockedCommanderIndex.coerceIn(0, CommanderId.entries.size - 1)
 
         BastionUiPrimitives.enableAlphaBlend()
         shapes.begin(ShapeRenderer.ShapeType.Filled)
@@ -864,14 +986,13 @@ class BastionHudAndModals(
             g.bannerCard.centerX, g.subtitleY,
             BastionTypography.ROW_LABEL * fontScaleFactor, BastionUiPalette.ACCENT_AMBER,
         )
-        var totalStars = 0
-        for (i in CommanderId.entries.indices) {
-            totalStars += save.commanderStars[CommanderId.entries[i]] ?: 0
-        }
-        if (unlockedIdx != lastTitleUnlockedIdx || totalStars != lastTitleStars) {
-            lastTitleUnlockedIdx = unlockedIdx
-            lastTitleStars = totalStars
-            titleStatsText = "NEXT: ${COMMANDER_UPPER_NAMES[unlockedIdx]}  |  STARS $totalStars/$MAX_CAMPAIGN_STARS"
+        val nextCampaignIdx = save.campaignUnlockedLevelIndex.coerceIn(0, Tuning.CAMPAIGN_TOTAL_LEVELS - 1)
+        val totalCampaignStars = save.totalCampaignStars
+        if (nextCampaignIdx != lastTitleUnlockedIdx || totalCampaignStars != lastTitleStars) {
+            lastTitleUnlockedIdx = nextCampaignIdx
+            lastTitleStars = totalCampaignStars
+            val nextCode = CampaignCatalog.levelByIndex(nextCampaignIdx).code
+            titleStatsText = "NEXT: $nextCode  |  STARS $totalCampaignStars/${Tuning.CAMPAIGN_MAX_STARS}"
         }
         BastionUiPrimitives.drawCenteredText(
             batch, font, layout, titleStatsText,
@@ -892,6 +1013,263 @@ class BastionHudAndModals(
             batch, font, layout, "OFFLINE  -  AD-FREE  -  NO DATA COLLECTED",
             g.bannerCard.centerX, g.footerY,
             BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_MUTED,
+        )
+        batch.end()
+    }
+
+    private fun renderStageMapModal(
+        leftX: Float,
+        bottomY: Float,
+        worldW: Float,
+        worldH: Float,
+        safeTop: Float,
+        safeBottom: Float,
+        safeLeft: Float,
+        safeRight: Float,
+        batch: SpriteBatch,
+        shapes: ShapeRenderer,
+        font: BitmapFont,
+        save: BastionSaveData,
+        uiState: BastionUiState,
+    ) {
+        val g = stageMapGeometry(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
+        val chapter = uiState.selectedChapter
+        val chapterLevels = CampaignCatalog.levelsInChapter(chapter)
+        val selectedLevel = CampaignCatalog.findByCode(uiState.selectedLevelCode) ?: chapterLevels.first()
+        val selectedUnlocked = save.isCampaignLevelUnlocked(selectedLevel.levelIndex)
+        val totalStars = save.totalCampaignStars
+        if (totalStars != lastStageMapStars) {
+            lastStageMapStars = totalStars
+            stageMapStarsText = "$totalStars / ${Tuning.CAMPAIGN_MAX_STARS}"
+        }
+
+        BastionUiPrimitives.enableAlphaBlend()
+        shapes.begin(ShapeRenderer.ShapeType.Filled)
+        BastionUiPrimitives.drawModalCard(shapes, leftX, bottomY, worldW, worldH, g.card)
+
+        // Back arrow, total star badge, close X
+        BastionUiPrimitives.drawButton(shapes, g.backBtn, BastionUiPalette.HUD_ELEVATED, BastionUiPalette.BORDER_SUBTLE, 8f, 1.6f)
+        BastionIcons.drawBackArrow(shapes, g.backBtn.centerX, g.backBtn.centerY, BastionUiPalette.TEXT_PRIMARY, 0.88f)
+
+        BastionUiPrimitives.drawBorderedRect(
+            shapes, g.starBadge.x, g.starBadge.y, g.starBadge.w, g.starBadge.h,
+            12f, BastionUiPalette.CARD_ROW, BastionUiPalette.BORDER_BRASS, 1.6f,
+        )
+        BastionIcons.drawStar(shapes, g.starBadge.x + 22f, g.starBadge.centerY, colStarGold, null, 0.78f)
+
+        BastionUiPrimitives.drawButton(shapes, g.closeX, BastionUiPalette.HUD_ELEVATED, BastionUiPalette.BORDER_SUBTLE, 8f, 1.6f)
+        BastionIcons.drawCloseX(shapes, g.closeX.centerX, g.closeX.centerY, BastionUiPalette.TEXT_PRIMARY, 0.86f)
+
+        // 3 Chapter selector tabs
+        for (i in ChapterTheme.entries.indices) {
+            val ch = ChapterTheme.entries[i]
+            val rect = g.chapterTabs[i]
+            val chUnlocked = save.isChapterUnlocked(ch.chapterNumber)
+            val isSelected = ch == chapter
+            val accent = chapterAccentColor(ch)
+            val fill = when {
+                isSelected -> BastionUiPalette.HUD_PRESSED
+                chUnlocked -> BastionUiPalette.CARD_ROW
+                else -> colDisabledBg
+            }
+            val border = when {
+                isSelected -> accent
+                chUnlocked -> BastionUiPalette.BORDER_SUBTLE
+                else -> BastionUiPalette.BORDER_SUBTLE
+            }
+            BastionUiPrimitives.drawButton(shapes, rect, fill, border, 11f, if (isSelected) 2.8f else 1.6f)
+
+            val iconX = rect.x + 24f
+            val iconY = rect.centerY
+            if (!chUnlocked) {
+                BastionIcons.drawPadlock(shapes, iconX, iconY, BastionUiPalette.TEXT_MUTED, fill, 0.78f)
+            } else {
+                when (ch) {
+                    ChapterTheme.SUNLIT_MEADOW -> BastionIcons.drawMeadowLeaf(shapes, iconX, iconY, accent, 0.92f)
+                    ChapterTheme.WINDY_RIDGE -> BastionIcons.drawWindChevrons(shapes, iconX, iconY, 0.75f, BastionUiPalette.ACCENT_PRIMARY, 0.80f)
+                    ChapterTheme.BRASS_FOUNDRY -> BastionIcons.drawFlameEmber(shapes, iconX, iconY, accent, BastionUiPalette.ACCENT_AMBER, 0.82f)
+                }
+            }
+        }
+
+        // 2x3 grid of 6 numbered stage tiles
+        for (i in chapterLevels.indices) {
+            val level = chapterLevels[i]
+            val rect = g.stageTiles[i]
+            val unlocked = save.isCampaignLevelUnlocked(level.levelIndex)
+            val isSelected = level.code == selectedLevel.code
+            val fill = when {
+                isSelected -> BastionUiPalette.HUD_PRESSED
+                unlocked -> BastionUiPalette.CARD_ROW
+                else -> colDisabledBg
+            }
+            val border = when {
+                isSelected -> BastionUiPalette.ACCENT_PRIMARY
+                level.isBoss && unlocked -> BastionUiPalette.BORDER_BRASS
+                unlocked -> BastionUiPalette.BORDER_BRASS
+                else -> BastionUiPalette.BORDER_SUBTLE
+            }
+            BastionUiPrimitives.drawButton(shapes, rect, fill, border, 12f, if (isSelected) 3.0f else 1.8f)
+
+            // Boss crown on -6 stage
+            if (level.isBoss) {
+                BastionIcons.drawCrown(
+                    shapes, rect.x + rect.w - 24f, rect.y + rect.h - 22f,
+                    if (unlocked) colStarGold else BastionUiPalette.TEXT_MUTED, 0.82f,
+                )
+            } else if (abs(level.windForce) >= 0.05f && unlocked) {
+                BastionIcons.drawWindChevrons(
+                    shapes, rect.x + rect.w - 28f, rect.y + rect.h - 22f,
+                    level.windForce, BastionUiPalette.ACCENT_PRIMARY, 0.70f,
+                )
+            } else if (level.overdriveStartOverride != null && unlocked) {
+                BastionIcons.drawFlameEmber(
+                    shapes, rect.x + rect.w - 22f, rect.y + rect.h - 22f,
+                    colChapterFoundry, BastionUiPalette.ACCENT_AMBER, 0.65f,
+                )
+            }
+
+            // 3 stars OR padlock
+            val stars = save.campaignStars[level.code] ?: 0
+            if (unlocked) {
+                for (s in 0 until 3) {
+                    val sx = rect.x + rect.w - 60f + s * 20f
+                    val sy = rect.y + 22f
+                    BastionIcons.drawStar(
+                        shapes, sx, sy,
+                        if (s < stars) colStarGold else colStarHollow,
+                        if (s < stars) null else fill,
+                        0.70f,
+                    )
+                }
+            } else {
+                BastionIcons.drawPadlock(
+                    shapes, rect.x + rect.w - 26f, rect.y + 24f,
+                    BastionUiPalette.TEXT_MUTED, fill, 0.88f,
+                )
+            }
+        }
+
+        // Pre-launch detail strip & PLAY CTA
+        BastionUiPrimitives.drawBorderedRect(
+            shapes, g.detailStrip.x, g.detailStrip.y, g.detailStrip.w, g.detailStrip.h,
+            10f, BastionUiPalette.CARD_ROW, BastionUiPalette.BORDER_SUBTLE, 1.5f,
+        )
+        BastionUiPrimitives.drawButton(
+            shapes, g.playBtn,
+            if (selectedUnlocked) BastionUiPalette.ACTION_PRIMARY_BG else colDisabledBg,
+            if (selectedUnlocked) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.BORDER_SUBTLE,
+            12f, 2.2f,
+        )
+        shapes.end()
+
+        batch.begin()
+        BastionUiPrimitives.drawCenteredText(
+            batch, font, layout, "CAMPAIGN",
+            g.card.centerX - 36f, g.titleY,
+            BastionTypography.MODAL_TITLE * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+        )
+        BastionUiPrimitives.drawLeftText(
+            batch, font, layout, stageMapStarsText,
+            g.starBadge.x + 40f, g.starBadge.centerY,
+            BastionTypography.ROW_LABEL * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+        )
+
+        // Chapter tab text & chapter stars
+        for (i in ChapterTheme.entries.indices) {
+            val ch = ChapterTheme.entries[i]
+            val rect = g.chapterTabs[i]
+            val chUnlocked = save.isChapterUnlocked(ch.chapterNumber)
+            val chStars = save.chapterStars(ch)
+            if (chStars != lastChapterStars[i]) {
+                lastChapterStars[i] = chStars
+                chapterStarsTexts[i] = "$chStars/18"
+            }
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, CHAPTER_TAB_LABELS[i],
+                rect.x + 44f, rect.centerY + 1f,
+                BastionTypography.ROW_LABEL * fontScaleFactor,
+                if (chUnlocked) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.TEXT_MUTED,
+            )
+            BastionUiPrimitives.drawRightText(
+                batch, font, layout, chapterStarsTexts[i],
+                rect.x + rect.w - 14f, rect.centerY + 1f,
+                BastionTypography.BADGE * fontScaleFactor,
+                if (chUnlocked) BastionUiPalette.ACCENT_AMBER else BastionUiPalette.TEXT_MUTED,
+            )
+        }
+
+        // Stage tile labels
+        for (i in chapterLevels.indices) {
+            val level = chapterLevels[i]
+            val rect = g.stageTiles[i]
+            val unlocked = save.isCampaignLevelUnlocked(level.levelIndex)
+            val textCol = if (unlocked) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.TEXT_MUTED
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, level.code,
+                rect.x + 14f, rect.y + rect.h - 22f,
+                BastionTypography.ROW_LABEL * fontScaleFactor,
+                if (unlocked) BastionUiPalette.ACCENT_AMBER else BastionUiPalette.TEXT_MUTED,
+            )
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, LEVEL_UPPER_NAMES[level.levelIndex],
+                rect.x + 14f, rect.centerY + 1f,
+                BastionTypography.BADGE * fontScaleFactor, textCol,
+            )
+            val bestSec = save.campaignBestSeconds[level.code] ?: -1
+            if (bestSec != lastStageBestSec[level.levelIndex]) {
+                lastStageBestSec[level.levelIndex] = bestSec
+                stageSubTexts[level.levelIndex] = if (bestSec >= 0) {
+                    "BEST ${formatTimer(bestSec)}"
+                } else {
+                    LEVEL_PAR_LABELS[level.levelIndex]
+                }
+            }
+            val subText = if (unlocked) stageSubTexts[level.levelIndex] else "LOCKED"
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, subText,
+                rect.x + 14f, rect.y + 22f,
+                BastionTypography.BADGE * fontScaleFactor,
+                if (unlocked && bestSec >= 0) BastionUiPalette.ACCENT_SUCCESS else BastionUiPalette.TEXT_SECONDARY,
+            )
+        }
+
+        // Pre-launch info strip (2 clean lines)
+        if (selectedUnlocked) {
+            val idx = selectedLevel.levelIndex
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, LEVEL_HEADER_LINES[idx],
+                g.detailStrip.x + 14f, g.detailStrip.y + g.detailStrip.h - 17f,
+                BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.ACCENT_AMBER,
+            )
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, selectedLevel.briefing,
+                g.detailStrip.x + 14f, g.detailStrip.y + 18f,
+                0.32f * fontScaleFactor, BastionUiPalette.TEXT_SECONDARY,
+            )
+        } else {
+            val prevCode = if (selectedLevel.levelIndex > 0) {
+                CampaignCatalog.levelByIndex(selectedLevel.levelIndex - 1).code
+            } else {
+                "1-1"
+            }
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, "STAGE ${selectedLevel.code} LOCKED",
+                g.detailStrip.x + 14f, g.detailStrip.y + g.detailStrip.h - 17f,
+                BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_MUTED,
+            )
+            BastionUiPrimitives.drawLeftText(
+                batch, font, layout, "Clear stage $prevCode to unlock this battle.",
+                g.detailStrip.x + 14f, g.detailStrip.y + 18f,
+                BastionTypography.BADGE * fontScaleFactor, BastionUiPalette.TEXT_SECONDARY,
+            )
+        }
+
+        BastionUiPrimitives.drawCenteredText(
+            batch, font, layout, if (selectedUnlocked) "PLAY" else "LOCKED",
+            g.playBtn.centerX, g.playBtn.centerY,
+            BastionTypography.CTA_PRIMARY * fontScaleFactor,
+            if (selectedUnlocked) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_MUTED,
         )
         batch.end()
     }
@@ -1074,10 +1452,19 @@ class BastionHudAndModals(
         BastionUiPrimitives.drawButton(shapes, g.mainMenu, BastionUiPalette.ACTION_DANGER_BG, BastionUiPalette.ACCENT_DANGER, 12f, 1.8f)
         shapes.end()
 
-        if (state.rivalCommander != lastPauseCommander || lastTimerSec != lastPauseTimerSec) {
+        val isCampaign = state.matchMode == MatchMode.CAMPAIGN && state.campaignLevelCode != null
+        if (state.rivalCommander != lastPauseCommander ||
+            state.campaignLevelCode != lastPauseLevelCode ||
+            lastTimerSec != lastPauseTimerSec
+        ) {
             lastPauseCommander = state.rivalCommander
+            lastPauseLevelCode = state.campaignLevelCode
             lastPauseTimerSec = lastTimerSec
-            pauseSubtitleText = "VS ${COMMANDER_UPPER_NAMES[state.rivalCommander.ordinal]}  |  $timerText"
+            pauseSubtitleText = if (isCampaign) {
+                "STAGE ${state.campaignLevelCode}  |  $timerText"
+            } else {
+                "VS ${COMMANDER_UPPER_NAMES[state.rivalCommander.ordinal]}  |  $timerText"
+            }
         }
 
         batch.begin()
@@ -1116,13 +1503,32 @@ class BastionHudAndModals(
     ) {
         val g = matchOverGeometry(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
         val victory = state.winner == Side.PLAYER
+        val isCampaign = state.matchMode == MatchMode.CAMPAIGN && state.campaignLevelCode != null
         val accent = if (victory) BastionUiPalette.ACCENT_SUCCESS else BastionUiPalette.ACCENT_DANGER
         val earnedStars = if (victory) {
-            com.happypuppy.bastionsalvo.data.GameRepository.computeStars(state.elapsedSeconds)
+            if (isCampaign) {
+                CampaignCatalog.evaluateStars(
+                    won = true,
+                    coreHpRatio = state.playerFort.core.hpRatio,
+                    elapsedSeconds = state.elapsedSeconds,
+                    parTimeSeconds = state.parTimeSeconds,
+                )
+            } else {
+                com.happypuppy.bastionsalvo.data.GameRepository.computeStars(state.elapsedSeconds)
+            }
         } else {
             0
         }
-        val hasNextRival = victory && state.rivalCommander.ordinal < CommanderId.entries.size - 1
+        val nextCampaignLevel = if (isCampaign) {
+            state.campaignLevelCode?.let { CampaignCatalog.nextLevelAfter(it) }
+        } else {
+            null
+        }
+        val hasNext = if (isCampaign) {
+            victory && nextCampaignLevel != null
+        } else {
+            victory && state.rivalCommander.ordinal < CommanderId.entries.size - 1
+        }
 
         BastionUiPrimitives.enableAlphaBlend()
         shapes.begin(ShapeRenderer.ShapeType.Filled)
@@ -1148,13 +1554,13 @@ class BastionHudAndModals(
         BastionUiPrimitives.drawButton(shapes, g.mainMenu, BastionUiPalette.CARD_ROW, BastionUiPalette.BORDER_SUBTLE, 12f, 1.8f)
         BastionUiPrimitives.drawButton(
             shapes, g.retry,
-            if (hasNextRival) BastionUiPalette.ACTION_SECONDARY_BG else BastionUiPalette.ACTION_PRIMARY_BG,
+            if (hasNext) BastionUiPalette.ACTION_SECONDARY_BG else BastionUiPalette.ACTION_PRIMARY_BG,
             BastionUiPalette.TEXT_PRIMARY, 12f, 2.0f,
         )
         BastionUiPrimitives.drawButton(
             shapes, g.nextRival,
-            if (hasNextRival) BastionUiPalette.ACTION_PRIMARY_BG else colDisabledBg,
-            if (hasNextRival) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.BORDER_SUBTLE,
+            if (hasNext) BastionUiPalette.ACTION_PRIMARY_BG else colDisabledBg,
+            if (hasNext) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.BORDER_SUBTLE,
             12f, 2.0f,
         )
         shapes.end()
@@ -1165,19 +1571,32 @@ class BastionHudAndModals(
             g.card.centerX, g.titleY,
             BastionTypography.HERO_TITLE * 0.85f * fontScaleFactor, accent,
         )
-        val bestSec = save.bestWinSeconds[state.rivalCommander] ?: -1
+        val bestSec = if (isCampaign) {
+            save.campaignBestSeconds[state.campaignLevelCode] ?: -1
+        } else {
+            save.bestWinSeconds[state.rivalCommander] ?: -1
+        }
         val elapsedSec = state.elapsedSeconds.toInt().coerceAtLeast(0)
         if (state.rivalCommander != lastMatchOverCommander ||
+            state.campaignLevelCode != lastMatchOverLevelCode ||
             victory != lastMatchOverVictory ||
             bestSec != lastMatchOverBest ||
             elapsedSec != lastMatchOverElapsed
         ) {
             lastMatchOverCommander = state.rivalCommander
+            lastMatchOverLevelCode = state.campaignLevelCode
             lastMatchOverVictory = victory
             lastMatchOverBest = bestSec
             lastMatchOverElapsed = elapsedSec
             matchOverTimeText = formatTimer(elapsedSec)
-            matchOverSubtitleText = if (victory && bestSec >= 0) {
+            matchOverSubtitleText = if (isCampaign) {
+                val code = state.campaignLevelCode ?: "1-1"
+                if (victory && bestSec >= 0) {
+                    "STAGE $code  |  BEST ${formatTimer(bestSec)}"
+                } else {
+                    "STAGE $code  |  PAR ${formatTimer(state.parTimeSeconds)}"
+                }
+            } else if (victory && bestSec >= 0) {
                 "VS ${COMMANDER_UPPER_NAMES[state.rivalCommander.ordinal]}  |  BEST ${formatTimer(bestSec)}"
             } else {
                 "VS ${COMMANDER_UPPER_NAMES[state.rivalCommander.ordinal]}  |  TIME $matchOverTimeText"
@@ -1221,17 +1640,26 @@ class BastionHudAndModals(
         BastionUiPrimitives.drawLeftText(batch, font, layout, "SHIELD BLOCKS", lx, r0 - step * 3f, rowScale, BastionUiPalette.TEXT_SECONDARY)
         BastionUiPrimitives.drawRightText(batch, font, layout, matchOverBlocksText, rx, r0 - step * 3f, rowScale, BastionUiPalette.TEXT_PRIMARY)
 
-        BastionUiPrimitives.drawCenteredText(batch, font, layout, "MAIN MENU", g.mainMenu.centerX, g.mainMenu.centerY, BastionTypography.CTA_SECONDARY * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY)
+        BastionUiPrimitives.drawCenteredText(
+            batch, font, layout, if (isCampaign) "STAGE MAP" else "MAIN MENU",
+            g.mainMenu.centerX, g.mainMenu.centerY, BastionTypography.CTA_SECONDARY * fontScaleFactor, BastionUiPalette.TEXT_PRIMARY,
+        )
         BastionUiPrimitives.drawCenteredText(
             batch, font, layout, "RETRY", g.retry.centerX, g.retry.centerY,
             BastionTypography.CTA_SECONDARY * fontScaleFactor,
-            if (hasNextRival) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.TEXT_ON_BRASS,
+            if (hasNext) BastionUiPalette.TEXT_PRIMARY else BastionUiPalette.TEXT_ON_BRASS,
         )
+        val nextLabel = when {
+            isCampaign && hasNext -> "NEXT STAGE"
+            isCampaign -> "STAGE MAP"
+            hasNext -> "NEXT RIVAL"
+            else -> "RIVALS"
+        }
         BastionUiPrimitives.drawCenteredText(
-            batch, font, layout, if (hasNextRival) "NEXT RIVAL" else "RIVALS",
+            batch, font, layout, nextLabel,
             g.nextRival.centerX, g.nextRival.centerY,
             BastionTypography.CTA_SECONDARY * fontScaleFactor,
-            if (hasNextRival) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY,
+            if (hasNext) BastionUiPalette.TEXT_ON_BRASS else BastionUiPalette.TEXT_SECONDARY,
         )
         batch.end()
     }
@@ -1598,6 +2026,11 @@ class BastionHudAndModals(
             lastTimerSec = sec
             timerText = formatTimer(sec)
         }
+        val windPct = (abs(state.windForce) * 100f).roundToInt()
+        if (windPct != lastWindPercent) {
+            lastWindPercent = windPct
+            windPercentText = "$windPct%"
+        }
         val salvoSec = ceil(state.playerFort.salvoSyncCooldown).toInt().coerceAtLeast(0)
         if (salvoSec != lastSalvoCdInt) {
             lastSalvoCdInt = salvoSec
@@ -1619,8 +2052,43 @@ class BastionHudAndModals(
         CommanderId.GRAND_MARSHAL -> colCrestMarshal
     }
 
+    private fun chapterAccentColor(theme: ChapterTheme): Color = when (theme) {
+        ChapterTheme.SUNLIT_MEADOW -> colChapterMeadow
+        ChapterTheme.WINDY_RIDGE -> colChapterRidge
+        ChapterTheme.BRASS_FOUNDRY -> colChapterFoundry
+    }
+
     companion object {
-        private const val MAX_CAMPAIGN_STARS = 18
+        private val CHAPTER_TAB_LABELS: Array<String> = arrayOf(
+            "CH 1 MEADOW",
+            "CH 2 RIDGE",
+            "CH 3 FOUNDRY",
+        )
+
+        private val LEVEL_UPPER_NAMES: Array<String> =
+            Array(CampaignCatalog.levels.size) { CampaignCatalog.levels[it].name.uppercase() }
+
+        private val LEVEL_PAR_LABELS: Array<String> =
+            Array(CampaignCatalog.levels.size) { "PAR ${formatTimer(CampaignCatalog.levels[it].parTimeSeconds)}" }
+
+        private val LEVEL_HEADER_LINES: Array<String> =
+            Array(CampaignCatalog.levels.size) { i ->
+                val lvl = CampaignCatalog.levels[i]
+                val rival = lvl.rivalCommander.displayName.uppercase()
+                val par = formatTimer(lvl.parTimeSeconds)
+                val twist = when {
+                    lvl.isBoss && lvl.overdriveStartOverride != null -> "  |  BOSS  |  OD ${formatTimer(lvl.overdriveStartOverride.toInt())}"
+                    lvl.isBoss && abs(lvl.windForce) >= 0.05f -> "  |  BOSS  |  WIND ${(abs(lvl.windForce) * 100f).roundToInt()}%"
+                    lvl.isBoss -> "  |  BOSS"
+                    abs(lvl.windForce) >= 0.05f -> {
+                        val dir = if (lvl.windForce > 0f) "TAILWIND" else "HEADWIND"
+                        "  |  $dir ${(abs(lvl.windForce) * 100f).roundToInt()}%"
+                    }
+                    lvl.overdriveStartOverride != null -> "  |  OD ${formatTimer(lvl.overdriveStartOverride.toInt())}"
+                    else -> ""
+                }
+                "${lvl.code} ${lvl.name.uppercase()}  |  VS $rival  |  PAR $par$twist"
+            }
 
         private val MODULE_COST_LABELS: Array<String> =
             Array(ModuleType.entries.size) { ModuleType.entries[it].munitionsCost.toString() }

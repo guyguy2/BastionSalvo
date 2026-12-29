@@ -3,9 +3,12 @@ package com.happypuppy.bastionsalvo.input
 import com.happypuppy.bastionsalvo.sim.BastionEngine
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
 import com.happypuppy.bastionsalvo.sim.BastionSettings
+import com.happypuppy.bastionsalvo.sim.CampaignCatalog
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.FortSlot
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.MatchMode
 import com.happypuppy.bastionsalvo.sim.ModuleType
 import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimSpeed
@@ -24,6 +27,8 @@ import kotlin.math.hypot
 sealed class BastionUiAction {
     data object PlayUiClick : BastionUiAction()
     data class StartMatch(val commander: CommanderId) : BastionUiAction()
+    data class StartCampaignLevel(val levelCode: String) : BastionUiAction()
+    data object OpenStageMap : BastionUiAction()
     data object OpenRivalSelect : BastionUiAction()
     data object RetryMatch : BastionUiAction()
     data object ReturnToTitle : BastionUiAction()
@@ -143,6 +148,11 @@ class BastionInputController(
                 handleTitleTouch(worldX, worldY, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight, save, actions)
                 return actions
             }
+            GamePhase.STAGE_MAP -> {
+                modalPointers.add(pointerId)
+                handleStageMapTouch(worldX, worldY, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight, save, actions)
+                return actions
+            }
             GamePhase.RIVAL_SELECT -> {
                 modalPointers.add(pointerId)
                 handleRivalSelectTouch(worldX, worldY, worldW, worldH, safeTop, safeBottom, safeLeft, safeRight, save, actions)
@@ -168,8 +178,16 @@ class BastionInputController(
             return actions
         }
 
-        // 5. Bottom build tray (Tier 2 module pills + Salvo Sync + Patch).
-        val tray = BastionUiLayout.bottomTray(worldW, safeBottom, safeLeft, safeRight)
+        // 5. Bottom build tray (progressive Ch 1 gating hides unavailable pills & abilities).
+        val tray = BastionUiLayout.progressiveBottomTray(
+            worldW = worldW,
+            safeBottom = safeBottom,
+            safeLeft = safeLeft,
+            safeRight = safeRight,
+            unlockedModules = state.playerUnlockedModules,
+            salvoUnlocked = state.salvoSyncUnlocked,
+            patchUnlocked = state.emergencyPatchUnlocked,
+        )
         if (worldY <= tray.trayY + tray.trayH) {
             handleBottomTrayTouch(worldX, worldY, tray, engine, actions)
             return actions
@@ -189,6 +207,7 @@ class BastionInputController(
                     safeBottom = safeBottom,
                     safeLeft = safeLeft,
                     safeRight = safeRight,
+                    tier2Unlocked = state.tier2UpgradesUnlocked,
                 )
                 if (pop.card.contains(worldX, worldY)) {
                     handlePopoverTouchAt(worldX, worldY, selectedSlot, pop, engine, actions)
@@ -356,13 +375,18 @@ class BastionInputController(
                 engine.resume()
                 listOf(BastionUiAction.PlayUiClick)
             }
-            GamePhase.RIVAL_SELECT -> {
+            GamePhase.STAGE_MAP, GamePhase.RIVAL_SELECT -> {
                 engine.setPhase(GamePhase.TITLE)
                 listOf(BastionUiAction.PlayUiClick)
             }
             GamePhase.VICTORY, GamePhase.DEFEAT -> {
-                engine.setPhase(GamePhase.TITLE)
-                listOf(BastionUiAction.ReturnToTitle)
+                if (engine.state.matchMode == MatchMode.CAMPAIGN) {
+                    engine.setPhase(GamePhase.STAGE_MAP)
+                    listOf(BastionUiAction.OpenStageMap)
+                } else {
+                    engine.setPhase(GamePhase.TITLE)
+                    listOf(BastionUiAction.ReturnToTitle)
+                }
             }
             GamePhase.TITLE -> listOf(BastionUiAction.ExitApp)
         }
@@ -411,14 +435,14 @@ class BastionInputController(
     private fun handleBottomTrayTouch(
         x: Float,
         y: Float,
-        tray: BastionUiLayout.BottomTrayGeometry,
+        tray: BastionUiLayout.ProgressiveBottomTrayGeometry,
         engine: BastionEngine,
         actions: MutableList<BastionUiAction>,
     ) {
-        // 6 buildable module pills
-        for (i in BastionUiLayout.MODULE_ORDER.indices) {
+        // Unlocked buildable module pills (Ch 1 progressive gating hides unavailable pills)
+        for (i in tray.visibleModules.indices) {
             if (tray.moduleRects[i].contains(x, y)) {
-                val type = BastionUiLayout.MODULE_ORDER[i]
+                val type = tray.visibleModules[i]
                 val sel = uiState.selectedPlayerSlot
                 val fort = engine.state.playerFort
                 if (sel in fort.slots.indices &&
@@ -446,8 +470,9 @@ class BastionInputController(
             }
         }
 
-        // Salvo Sync tactical ability
-        if (tray.salvoBtn.contains(x, y)) {
+        // Salvo Sync tactical ability (unlocked on 1-6+ / Skirmish)
+        val salvoBtn = tray.salvoBtn
+        if (salvoBtn != null && salvoBtn.contains(x, y)) {
             if (engine.triggerSalvoSync(Side.PLAYER)) {
                 uiState.showToast("SALVO SYNC CHARGING!", 1.4f)
             } else {
@@ -458,8 +483,9 @@ class BastionInputController(
             return
         }
 
-        // Emergency Patch tactical ability
-        if (tray.patchBtn.contains(x, y)) {
+        // Emergency Patch tactical ability (unlocked on 1-5+ / Skirmish)
+        val patchBtn = tray.patchBtn
+        if (patchBtn != null && patchBtn.contains(x, y)) {
             if (engine.triggerEmergencyPatch(Side.PLAYER)) {
                 uiState.showToast("Emergency Patch +80 HP", 1.4f)
             } else {
@@ -483,7 +509,7 @@ class BastionInputController(
                 uiState.showSlotPopover = false
                 actions.add(BastionUiAction.PlayUiClick)
             }
-            pop.upgradeBtn.contains(wx, wy) -> {
+            pop.upgradeBtn != null && pop.upgradeBtn.contains(wx, wy) -> {
                 if (engine.upgradeModule(Side.PLAYER, slot.index)) {
                     uiState.showSlotPopover = false
                     uiState.showToast("Upgrading to Tier 2!", 1.4f)
@@ -552,16 +578,69 @@ class BastionInputController(
                 actions.add(BastionUiAction.PlayUiClick)
             }
             g.playBtn.contains(x, y) -> {
-                val next = CommanderId.entries[save.unlockedCommanderIndex.coerceIn(0, CommanderId.entries.size - 1)]
-                uiState.selectedCommander = next
+                uiState.syncCampaignSelection(save)
                 actions.add(BastionUiAction.PlayUiClick)
-                actions.add(BastionUiAction.StartMatch(next))
+                actions.add(BastionUiAction.OpenStageMap)
             }
             g.skirmishBtn.contains(x, y) -> {
                 val cur = CommanderId.entries[save.unlockedCommanderIndex.coerceIn(0, CommanderId.entries.size - 1)]
                 uiState.selectedCommander = cur
                 actions.add(BastionUiAction.PlayUiClick)
                 actions.add(BastionUiAction.OpenRivalSelect)
+            }
+        }
+    }
+
+    private fun handleStageMapTouch(
+        x: Float,
+        y: Float,
+        worldW: Float,
+        worldH: Float,
+        safeTop: Float,
+        safeBottom: Float,
+        safeLeft: Float,
+        safeRight: Float,
+        save: BastionSaveData,
+        actions: MutableList<BastionUiAction>,
+    ) {
+        val g = BastionUiLayout.stageMap(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
+        val chapterLevels = CampaignCatalog.levelsInChapter(uiState.selectedChapter)
+
+        when {
+            g.backBtn.contains(x, y) || g.closeX.contains(x, y) -> {
+                actions.add(BastionUiAction.ReturnToTitle)
+                actions.add(BastionUiAction.PlayUiClick)
+            }
+            g.playBtn.contains(x, y) -> {
+                val selected = CampaignCatalog.findByCode(uiState.selectedLevelCode) ?: chapterLevels.first()
+                if (save.isCampaignLevelUnlocked(selected.levelIndex)) {
+                    actions.add(BastionUiAction.PlayUiClick)
+                    actions.add(BastionUiAction.StartCampaignLevel(selected.code))
+                } else {
+                    actions.add(BastionUiAction.PlayUiClick)
+                }
+            }
+            else -> {
+                // Chapter tabs
+                for (i in g.chapterTabs.indices) {
+                    if (g.chapterTabs[i].contains(x, y)) {
+                        val nextChapter = ChapterTheme.entries[i]
+                        uiState.selectedChapter = nextChapter
+                        val levels = CampaignCatalog.levelsInChapter(nextChapter)
+                        val highestUnlockedInChapter = levels.lastOrNull { save.isCampaignLevelUnlocked(it.levelIndex) }
+                        uiState.selectedLevelCode = (highestUnlockedInChapter ?: levels.first()).code
+                        actions.add(BastionUiAction.PlayUiClick)
+                        return
+                    }
+                }
+                // 2x3 stage tiles
+                for (i in g.stageTiles.indices) {
+                    if (i < chapterLevels.size && g.stageTiles[i].contains(x, y)) {
+                        uiState.selectedLevelCode = chapterLevels[i].code
+                        actions.add(BastionUiAction.PlayUiClick)
+                        return
+                    }
+                }
             }
         }
     }
@@ -655,11 +734,25 @@ class BastionInputController(
     ) {
         val g = BastionUiLayout.matchOver(worldW, worldH, safeTop, safeBottom, safeLeft, safeRight)
         val victory = engine.state.winner == Side.PLAYER
-        val hasNext = victory && engine.state.rivalCommander.ordinal < CommanderId.entries.size - 1
+        val isCampaign = engine.state.matchMode == MatchMode.CAMPAIGN && engine.state.campaignLevelCode != null
+        val nextCampaignLevel = if (isCampaign) {
+            engine.state.campaignLevelCode?.let { CampaignCatalog.nextLevelAfter(it) }
+        } else {
+            null
+        }
+        val hasNext = if (isCampaign) {
+            victory && nextCampaignLevel != null
+        } else {
+            victory && engine.state.rivalCommander.ordinal < CommanderId.entries.size - 1
+        }
         when {
             g.mainMenu.contains(x, y) -> {
                 actions.add(BastionUiAction.PlayUiClick)
-                actions.add(BastionUiAction.ReturnToTitle)
+                if (isCampaign) {
+                    actions.add(BastionUiAction.OpenStageMap)
+                } else {
+                    actions.add(BastionUiAction.ReturnToTitle)
+                }
             }
             g.retry.contains(x, y) -> {
                 actions.add(BastionUiAction.PlayUiClick)
@@ -667,7 +760,15 @@ class BastionInputController(
             }
             g.nextRival.contains(x, y) -> {
                 actions.add(BastionUiAction.PlayUiClick)
-                if (hasNext) {
+                if (isCampaign) {
+                    if (hasNext && nextCampaignLevel != null) {
+                        uiState.selectedChapter = nextCampaignLevel.chapter
+                        uiState.selectedLevelCode = nextCampaignLevel.code
+                        actions.add(BastionUiAction.StartCampaignLevel(nextCampaignLevel.code))
+                    } else {
+                        actions.add(BastionUiAction.OpenStageMap)
+                    }
+                } else if (hasNext) {
                     val next = CommanderId.entries[engine.state.rivalCommander.ordinal + 1]
                     uiState.selectedCommander = next
                     actions.add(BastionUiAction.StartMatch(next))

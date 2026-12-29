@@ -22,8 +22,10 @@ import com.happypuppy.bastionsalvo.render.BastionWorldRenderer
 import com.happypuppy.bastionsalvo.sim.BastionEngine
 import com.happypuppy.bastionsalvo.sim.BastionMatchState
 import com.happypuppy.bastionsalvo.sim.BastionSaveData
+import com.happypuppy.bastionsalvo.sim.ChapterTheme
 import com.happypuppy.bastionsalvo.sim.CommanderId
 import com.happypuppy.bastionsalvo.sim.GamePhase
+import com.happypuppy.bastionsalvo.sim.MatchMode
 import com.happypuppy.bastionsalvo.sim.Side
 import com.happypuppy.bastionsalvo.sim.SimAudioEvent
 import com.happypuppy.bastionsalvo.sim.SimSpeed
@@ -158,6 +160,7 @@ class BastionSalvoGdxGame(
 
         val defaultUnlocked = CommanderId.entries[save.unlockedCommanderIndex.coerceIn(0, CommanderId.entries.size - 1)]
         inputController.uiState.selectedCommander = defaultUnlocked
+        inputController.uiState.syncCampaignSelection(save)
         updateBackInterceptionFlag()
 
         Gdx.input.setCatchKey(Input.Keys.BACK, true)
@@ -244,13 +247,29 @@ class BastionSalvoGdxGame(
 
                 is BastionUiAction.StartMatch -> startPlayerMatch(action.commander)
 
+                is BastionUiAction.StartCampaignLevel -> startCampaignMatch(action.levelCode)
+
+                BastionUiAction.OpenStageMap -> {
+                    inputController.uiState.clearSelection()
+                    inputController.uiState.syncCampaignSelection(save)
+                    inputController.resetTransientInput()
+                    engine.setPhase(GamePhase.STAGE_MAP)
+                }
+
                 BastionUiAction.OpenRivalSelect -> {
                     inputController.uiState.clearSelection()
                     inputController.resetTransientInput()
                     engine.setPhase(GamePhase.RIVAL_SELECT)
                 }
 
-                BastionUiAction.RetryMatch -> startPlayerMatch(engine.state.rivalCommander)
+                BastionUiAction.RetryMatch -> {
+                    val code = engine.state.campaignLevelCode
+                    if (engine.state.matchMode == MatchMode.CAMPAIGN && code != null) {
+                        startCampaignMatch(code)
+                    } else {
+                        startPlayerMatch(engine.state.rivalCommander)
+                    }
+                }
 
                 BastionUiAction.ReturnToTitle -> {
                     inputController.uiState.clearSelection()
@@ -284,6 +303,7 @@ class BastionSalvoGdxGame(
                 BastionUiAction.ResetProgress -> {
                     save = repository.resetProgress()
                     inputController.uiState.selectedCommander = CommanderId.CADET
+                    inputController.uiState.syncCampaignSelection(save)
                 }
 
                 BastionUiAction.OpenRateApp -> bridge.onRateApp()
@@ -303,6 +323,23 @@ class BastionSalvoGdxGame(
         worldRenderer.resetEffects()
         engine.startMatch(
             rivalCommander = commander,
+            seed = matchSeedCounter * 7919L,
+            playerAiCommander = null,
+            initialSpeed = save.settings.defaultSimSpeed,
+        )
+        updateBackInterceptionFlag()
+    }
+
+    private fun startCampaignMatch(levelCode: String) {
+        matchSeedCounter++
+        matchEndRecorded = false
+        visualHitstopTimer = 0f
+        inputController.uiState.clearSelection()
+        inputController.uiState.overlay = ActiveOverlay.NONE
+        inputController.resetTransientInput()
+        worldRenderer.resetEffects()
+        engine.startCampaignLevel(
+            levelCode = levelCode,
             seed = matchSeedCounter * 7919L,
             playerAiCommander = null,
             initialSpeed = save.settings.defaultSimSpeed,
@@ -340,10 +377,20 @@ class BastionSalvoGdxGame(
             renderHints.animTime += rawDt
             updateBackInterceptionFlag()
 
-            val isTitleOrSelect = engine.state.phase == GamePhase.TITLE || engine.state.phase == GamePhase.RIVAL_SELECT
+            val isMenuShowcase = engine.state.phase == GamePhase.TITLE ||
+                engine.state.phase == GamePhase.STAGE_MAP ||
+                engine.state.phase == GamePhase.RIVAL_SELECT
             val modalBlocking = inputController.uiState.overlay != ActiveOverlay.NONE || splash.isActive
 
-            if (isTitleOrSelect) {
+            if (isMenuShowcase) {
+                if (engine.state.phase == GamePhase.STAGE_MAP) {
+                    val previewChapter = inputController.uiState.selectedChapter
+                    showcaseEngine.state.chapterTheme = previewChapter
+                    showcaseEngine.state.windForce = if (previewChapter == ChapterTheme.WINDY_RIDGE) 0.55f else 0f
+                } else {
+                    showcaseEngine.state.chapterTheme = ChapterTheme.SUNLIT_MEADOW
+                    showcaseEngine.state.windForce = 0f
+                }
                 showcaseEngine.update(rawDt)
                 if (showcaseEngine.state.phase == GamePhase.VICTORY || showcaseEngine.state.phase == GamePhase.DEFEAT) {
                     startShowcaseDuel()
@@ -378,11 +425,22 @@ class BastionSalvoGdxGame(
                     if (!matchEndRecorded && (phase == GamePhase.VICTORY || phase == GamePhase.DEFEAT)) {
                         matchEndRecorded = true
                         inputController.resetTransientInput()
-                        save = repository.recordMatchResult(
-                            commander = engine.state.rivalCommander,
-                            won = phase == GamePhase.VICTORY,
-                            durationSeconds = engine.state.elapsedSeconds,
-                        )
+                        val won = phase == GamePhase.VICTORY
+                        val campaignCode = engine.state.campaignLevelCode
+                        save = if (engine.state.matchMode == MatchMode.CAMPAIGN && campaignCode != null) {
+                            repository.recordCampaignResult(
+                                levelCode = campaignCode,
+                                won = won,
+                                coreHpRatio = engine.state.playerFort.core.hpRatio,
+                                durationSeconds = engine.state.elapsedSeconds,
+                            )
+                        } else {
+                            repository.recordMatchResult(
+                                commander = engine.state.rivalCommander,
+                                won = won,
+                                durationSeconds = engine.state.elapsedSeconds,
+                            )
+                        }
                     }
 
                     val cueCount = engine.drainAudioCues(audioEventsBuffer, audioSidesBuffer, audioXsBuffer)
@@ -419,16 +477,25 @@ class BastionSalvoGdxGame(
         renderHints.dragToX = inputController.dragState.currentX
         renderHints.dragToY = inputController.dragState.currentY
 
-        Gdx.gl.glClearColor(CLEAR_R, CLEAR_G, CLEAR_B, 1f)
+        val worldState = if (engine.state.phase == GamePhase.TITLE ||
+            engine.state.phase == GamePhase.STAGE_MAP ||
+            engine.state.phase == GamePhase.RIVAL_SELECT
+        ) {
+            showcaseEngine.state
+        } else {
+            engine.state
+        }
+        val clearHex = worldState.chapterTheme.skyTopHex
+        Gdx.gl.glClearColor(
+            ((clearHex shr 16) and 0xFF) / 255f,
+            ((clearHex shr 8) and 0xFF) / 255f,
+            (clearHex and 0xFF) / 255f,
+            1f,
+        )
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
 
         viewport.apply()
         if (!splash.isActive || splash.isRevealingUnderlying) {
-            val worldState = if (engine.state.phase == GamePhase.TITLE || engine.state.phase == GamePhase.RIVAL_SELECT) {
-                showcaseEngine.state
-            } else {
-                engine.state
-            }
             worldRenderer.render(viewport, batch, shapes, worldState, renderHints)
         }
 
@@ -517,11 +584,5 @@ class BastionSalvoGdxGame(
             safeLeftWorld = (leftPx * scaleX).coerceIn(0f, 84f)
             safeRightWorld = (rightPx * scaleX).coerceIn(0f, 84f)
         }
-    }
-
-    companion object {
-        private const val CLEAR_R = 0xDC / 255f
-        private const val CLEAR_G = 0xEA / 255f
-        private const val CLEAR_B = 0xF5 / 255f
     }
 }

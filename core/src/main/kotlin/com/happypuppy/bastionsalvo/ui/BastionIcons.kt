@@ -295,6 +295,85 @@ object BastionIcons {
     }
 
     /**
+     * Crisp directional wind chevrons (`>` / `>>` / `>>>` or `<` / `<<` / `<<<`) communicating
+     * Chapter 2 `windForce` direction and strength without extra text.
+     */
+    fun drawWindChevrons(
+        shapes: ShapeRenderer,
+        cx: Float,
+        cy: Float,
+        windForce: Float,
+        color: Color,
+        scale: Float = 1f,
+    ) {
+        val mag = kotlin.math.abs(windForce)
+        val count = when {
+            mag >= 0.68f -> 3
+            mag >= 0.38f -> 2
+            else -> 1
+        }
+        val dir = if (windForce >= 0f) 1f else -1f
+        val spacing = 6.8f * scale
+        val halfH = 5.4f * scale
+        val armX = 4.2f * scale
+        val thick = 2.4f * scale
+        shapes.color = color
+        for (i in 0 until count) {
+            val ox = cx + (i - (count - 1) * 0.5f) * spacing
+            val tipX = ox + dir * armX * 0.55f
+            val baseX = ox - dir * armX * 0.55f
+            drawThickLine(shapes, baseX, cy + halfH, tipX, cy, thick)
+            drawThickLine(shapes, baseX, cy - halfH, tipX, cy, thick)
+            shapes.circle(tipX, cy, thick * 0.45f, 8)
+        }
+    }
+
+    /**
+     * Stylized meadow sprout icon for Chapter 1 Sunlit Meadow tab.
+     */
+    fun drawMeadowLeaf(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, scale: Float = 1f) {
+        shapes.color = color
+        drawThickLine(shapes, cx, cy - 7.0f * scale, cx, cy + 2.0f * scale, 2.2f * scale)
+        shapes.triangle(
+            cx - 0.5f * scale, cy + 0.5f * scale,
+            cx - 8.2f * scale, cy + 5.8f * scale,
+            cx - 2.0f * scale, cy - 3.5f * scale,
+        )
+        shapes.triangle(
+            cx + 0.5f * scale, cy + 0.5f * scale,
+            cx + 8.2f * scale, cy + 5.8f * scale,
+            cx + 2.0f * scale, cy - 3.5f * scale,
+        )
+    }
+
+    /**
+     * Stylized furnace flame icon for Chapter 3 Brass Foundry tab & Overdrive indicators.
+     */
+    fun drawFlameEmber(
+        shapes: ShapeRenderer,
+        cx: Float,
+        cy: Float,
+        outerColor: Color,
+        coreColor: Color,
+        scale: Float = 1f,
+    ) {
+        shapes.color = outerColor
+        shapes.circle(cx, cy - 2.5f * scale, 6.2f * scale, 14)
+        shapes.triangle(
+            cx - 6.0f * scale, cy - 1.5f * scale,
+            cx + 6.0f * scale, cy - 1.5f * scale,
+            cx + 0.6f * scale, cy + 9.2f * scale,
+        )
+        shapes.color = coreColor
+        shapes.circle(cx, cy - 3.2f * scale, 3.3f * scale, 12)
+        shapes.triangle(
+            cx - 3.2f * scale, cy - 2.4f * scale,
+            cx + 3.2f * scale, cy - 2.4f * scale,
+            cx + 0.2f * scale, cy + 4.4f * scale,
+        )
+    }
+
+    /**
      * Repair wrench icon for Repair priority button.
      */
     fun drawWrench(shapes: ShapeRenderer, cx: Float, cy: Float, color: Color, cutout: Color, scale: Float = 1f) {

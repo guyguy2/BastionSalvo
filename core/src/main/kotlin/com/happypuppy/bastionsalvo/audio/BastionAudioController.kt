@@ -113,7 +113,7 @@ class BastionAudioController(
                     music.play()
                 }
             }
-            GamePhase.TITLE, GamePhase.RIVAL_SELECT -> {
+            GamePhase.TITLE, GamePhase.STAGE_MAP, GamePhase.RIVAL_SELECT -> {
                 music.volume = MENU_MUSIC_VOLUME * musicDuckFactor
                 if (!music.isPlaying) {
                     music.play()
